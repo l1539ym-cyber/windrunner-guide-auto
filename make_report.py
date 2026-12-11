@@ -2,9 +2,9 @@
 
 실행하면 바탕화면에 windrunner_bug_report_날짜_시간.zip 을 만든다. 들어가는 것:
   - logs/ 의 최근 3일치 로그 (guide_*.log)
-  - logs/ 의 오류 화면 캡처 최근 20장 (*.png)
-  - 지금 게임 화면 캡처 1장 (MuMu 가 켜져 있으면)
-  - 환경 정보 (Windows/Python/OpenCV 버전, ADB 기기, 화면 해상도, 설정값)
+  - logs/ 의 오류 화면 캡처 최근 20장 중 고른 것 (*.png, 목록을 보여 주고 물어봄)
+  - 지금 게임 화면 캡처 1장 (MuMu 가 켜져 있고, 넣겠다고 한 경우)
+  - 환경 정보 (Windows/Python/OpenCV 버전, ADB 기기, 화면 해상도, 설정값. 사용자 폴더 경로는 %USERPROFILE% 로 가림)
   - 상황설명.txt (제보할 때 적을 내용 양식)
 
 주의: 로그·캡처에는 게임 닉네임이 보일 수 있다. 공개 게시판(GitHub Issues)에 올릴 때는 확인 후 올릴 것.
@@ -19,7 +19,11 @@ import zipfile
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(BASE, "logs")
-sys.stdout.reconfigure(encoding="utf-8")
+MAX_SHOTS = 20
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
 
 TEMPLATE = """[윈드러너 자동화 오류 제보]
 
@@ -49,6 +53,65 @@ def desktop():
     except Exception:
         pass
     return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
+def redact(text):
+    """공개 게시판용: 사용자 폴더 경로(계정 이름 포함)를 %USERPROFILE% 로 가림"""
+    home = os.path.expanduser("~")
+    if home and len(home) > 3:
+        for h in {home, home.replace("\\", "/")}:
+            i = text.lower().find(h.lower())
+            while i >= 0:
+                text = text[:i] + "%USERPROFILE%" + text[i + len(h):]
+                i = text.lower().find(h.lower(), i + len("%USERPROFILE%"))
+    return text
+
+
+def _mtime(f):
+    try:
+        return os.path.getmtime(f)
+    except OSError:
+        return 0
+
+
+def parse_choice(answer, n):
+    """캡처 포함 여부 답 → 포함할 번호(1부터) 목록. 빈 답/y = 전부, n = 없음, '1,3,5-7' = 그 번호만"""
+    a = answer.strip().lower().replace(" ", "")
+    if a in ("", "y", "yes", "ㅛ", "all"):
+        return list(range(1, n + 1))
+    if a in ("n", "no", "ㅜ", "0"):
+        return []
+    out = []
+    for part in a.split(","):
+        if "-" in part:
+            lo, _, hi = part.partition("-")
+            if lo.isdigit() and hi.isdigit():
+                out += range(int(lo), int(hi) + 1)
+        elif part.isdigit():
+            out.append(int(part))
+    return sorted({i for i in out if 1 <= i <= n})
+
+
+def ask(prompt):
+    try:
+        return input(prompt)
+    except (EOFError, OSError):
+        return ""
+
+
+def choose_shots(pngs, has_current):
+    """포함할 캡처를 사용자가 고름 → (고른 PNG 목록, 지금 화면 포함 여부)"""
+    if not pngs and not has_current:
+        return [], False
+    print()
+    print("제보 파일에 넣을 화면 캡처 (닉네임·채팅 등이 보일 수 있습니다. 공개 게시판에 올린다면 확인하세요)")
+    items = [os.path.basename(f) for f in pngs] + (["(지금 게임 화면)"] if has_current else [])
+    for i, name in enumerate(items, 1):
+        print(f"  {i:2d}. {name}")
+    print(f"  - 사진은 {LOG_DIR} 폴더에서 미리 볼 수 있습니다.")
+    picked = parse_choice(ask("모두 넣으려면 Enter, 넣지 않으려면 n, 일부만 넣으려면 번호(예: 1,3,5-7): "), len(items))
+    shots = [pngs[i - 1] for i in picked if i <= len(pngs)]
+    return shots, has_current and len(items) in picked
 
 
 def env_info():
@@ -101,22 +164,16 @@ def main():
         info.append(f"게임 화면 캡처 안 됨: {e!r}")
 
     logs = sorted(glob.glob(os.path.join(LOG_DIR, "guide_*.log")))[-3:]
-    pngs = sorted(glob.glob(os.path.join(LOG_DIR, "*.png")), key=os.path.getmtime)[-20:]
-
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("상황설명.txt", TEMPLATE.encode("utf-8-sig"))
-        z.writestr("환경정보.txt", ("\n".join(info) + "\n").encode("utf-8-sig"))
-        for f in logs:
-            z.write(f, "logs/" + os.path.basename(f))
-        for f in pngs:
-            z.write(f, "screens/" + os.path.basename(f))
-        if shot_png:
-            z.writestr(f"screens/current_{now:%Y%m%d_%H%M%S}.png", shot_png)
+    pngs = sorted(glob.glob(os.path.join(LOG_DIR, "*.png")), key=_mtime)[-MAX_SHOTS:]
+    pngs, with_current = choose_shots(pngs, bool(shot_png))
+    n_logs, n_shots, skipped = write_zip(out, info, logs, pngs, shot_png if with_current else None, now)
 
     print()
     print("버그 제보 파일을 만들었습니다:")
     print("  " + out)
-    print(f"  (로그 {len(logs)}개, 화면 캡처 {len(pngs) + (1 if shot_png else 0)}장)")
+    print(f"  (로그 {n_logs}개, 화면 캡처 {n_shots}장)")
+    if skipped:
+        print(f"  ※ 만드는 동안 사라진 파일 {len(skipped)}개는 빼고 만들었습니다: " + ", ".join(skipped[:5]))
     print()
     print("이 파일을 아래 중 한 곳으로 보내 주세요.")
     print("  - 이메일: windrunner-bug.harmonics426@slmail.me  (제목에 [윈드러너 오류])")
@@ -126,6 +183,32 @@ def main():
         subprocess.Popen(["explorer", "/select,", out])
     except Exception:
         pass
+
+
+def write_zip(out, info, logs, pngs, current_png, now):
+    """제보 ZIP 작성 → (로그 수, 캡처 수, 빠진 파일). 파일 하나가 사라져도(로그 정리 등) 나머지는 넣음"""
+    n_logs = n_shots = 0
+    skipped = []
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("상황설명.txt", TEMPLATE.encode("utf-8-sig"))
+        z.writestr("환경정보.txt", redact("\n".join(info) + "\n").encode("utf-8-sig"))
+        for f in logs:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    z.writestr("logs/" + os.path.basename(f), redact(fh.read()).encode("utf-8"))
+                n_logs += 1
+            except OSError:
+                skipped.append(os.path.basename(f))
+        for f in pngs:
+            try:
+                z.write(f, "screens/" + os.path.basename(f))
+                n_shots += 1
+            except OSError:
+                skipped.append(os.path.basename(f))
+        if current_png:
+            z.writestr(f"screens/current_{now:%Y%m%d_%H%M%S}.png", current_png)
+            n_shots += 1
+    return n_logs, n_shots, skipped
 
 
 if __name__ == "__main__":

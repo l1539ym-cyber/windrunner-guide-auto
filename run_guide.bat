@@ -17,7 +17,7 @@ if not defined PY (
     exit /b 1
 )
 
-"%PY%" -c "import cv2, numpy" 2>nul || "%PY%" -m pip install -r requirements.txt
+rem Dependencies (pip) are checked and installed by run.py, so a failed install is retried on the next start.
 
 rem The whole block below is parsed before it runs, so it is safe even if an update rewrites this file.
 ("%PY%" run.py %* & pause & exit /b)

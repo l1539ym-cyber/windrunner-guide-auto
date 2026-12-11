@@ -1,7 +1,9 @@
 """실행 관리자 (run_guide.bat 이 부르는 프로그램)
 
+  0) 같은 폴더에서 이미 실행 중이면 시작하지 않음 (.run.lock, 업데이트부터 자식 종료까지 잠금 유지)
   1) 시작할 때 새 버전이 있으면 자동 업데이트 (user_settings.py 의 AUTO_UPDATE=False 또는 --dry-run 이면 확인만)
-  2) 업데이트했으면 필요한 부품(pip) 설치 → 성공을 확인한 뒤에만 실행
+  2) 필요한 부품(pip)이 준비됐는지 확인 → 안 됐으면 설치 → 성공을 확인한 뒤에만 실행
+     (설치가 실패하면 기록하지 않으므로 같은 버전으로 다시 실행해도 설치를 다시 시도)
   3) guide_auto.py 실행
   4) guide_auto.py 가
        - 종료 코드 3 (실행 중 새 버전 발견) → 업데이트 후 바로 다시 실행
@@ -31,47 +33,47 @@ except Exception:
     pass
 
 
-def pip_install(tries=2):
-    """업데이트로 필요한 부품이 바뀌었을 수 있으니 설치하고, 실제로 불러와지는지 확인. 성공하면 True"""
-    for i in range(tries):
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                            "-r", os.path.join(BASE, "requirements.txt")])
-        if r.returncode == 0:
-            ok = subprocess.run([sys.executable, "-c", "import cv2, numpy"]).returncode == 0
-            if ok:
-                return True
-            print("[업데이트] 부품 설치는 끝났지만 불러오기(import cv2, numpy) 실패", flush=True)
-        else:
-            print(f"[업데이트] 부품 설치(pip) 실패 (코드 {r.returncode})", flush=True)
-        if i + 1 < tries:
-            print("[업데이트] 5초 후 부품 설치를 다시 시도합니다...", flush=True)
-            time.sleep(5)
-    return False
+def _say(msg):
+    print(msg, flush=True)
 
 
 def update(dry):
-    """업데이트 확인/적용. 계속 실행해도 되면 True"""
+    """업데이트 확인/적용 + 부품 준비 확인. 계속 실행해도 되면 True"""
     apply = updater.auto_update_enabled() and not dry
     status = updater.check_and_update(apply=apply)
     if status == updater.BROKEN:
         print("\n[업데이트] 지난 업데이트가 중간에 실패해 프로그램 파일이 섞였을 수 있어 실행하지 않습니다.\n  "
               + INSTALL_HINT, flush=True)
         return False
-    if status == updater.UPDATED and not pip_install():
-        print("\n[업데이트] 새 버전에 필요한 부품을 설치하지 못해 실행하지 않습니다. 인터넷 연결을 확인하고 "
-              "run_guide.bat 을 다시 실행하세요.\n  계속 안 되면 " + INSTALL_HINT, flush=True)
+    if not updater.ensure_deps(_say):
+        print("\n[부품] 실행에 필요한 부품을 준비하지 못해 실행하지 않습니다. 인터넷 연결을 확인하고 "
+              "run_guide.bat 을 다시 실행하세요. (다시 실행하면 설치를 이어서 시도합니다)\n  계속 안 되면 "
+              + INSTALL_HINT, flush=True)
         return False
     return True
 
 
 def main():
     dry = "--dry-run" in sys.argv[1:]
+    try:
+        updater.acquire_lock()
+    except updater.AlreadyRunning:
+        print("\n" + updater.ALREADY_RUNNING_MSG, flush=True)
+        return 2
+    try:
+        return run(dry)
+    finally:
+        updater.release_lock()
+
+
+def run(dry):
     if not update(dry):
         return 1
+    env = {**os.environ, updater.LOCK_ENV: "1"}       # 자식은 잠금을 다시 잡지 않음 (이 프로세스가 잡고 있음)
     last_check = time.time()
     while True:
         try:
-            code = subprocess.call([sys.executable, os.path.join(BASE, SCRIPT), *sys.argv[1:]], cwd=BASE)
+            code = subprocess.call([sys.executable, os.path.join(BASE, SCRIPT), *sys.argv[1:]], cwd=BASE, env=env)
         except KeyboardInterrupt:
             break
         if code == 0:

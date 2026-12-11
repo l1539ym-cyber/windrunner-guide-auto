@@ -5,9 +5,12 @@
 #
 # 하는 일:
 #   1) Python 3.12 확인 → 없으면 설치 (winget 이 있으면 winget, 없으면 python.org 에서 직접 내려받아 설치)
-#   2) 바탕화면에 windrunner 폴더를 만들고 최신 프로그램을 ZIP 으로 내려받아 풀기 (Git 불필요)
-#      이미 있으면 프로그램 파일만 새 버전으로 덮어씀 (logs 등은 유지) = 업데이트
-#   3) 필요한 부품(opencv-python, numpy) 설치
+#   2) 바탕화면에 windrunner 폴더를 만들고 최신 프로그램을 ZIP 으로 내려받아 설치 (Git 불필요)
+#      이미 있으면 프로그램 파일만 새 버전으로 교체 (logs, user_settings.py, mode.txt 는 유지) = 재설치/업데이트
+#      실제 교체는 내려받은 버전의 updater.py --install 이 한다 (자동 업데이트와 같은 절차:
+#      검사 → 백업 → 교체 → 새 버전에서 빠진 파일 정리 → 버전 기록, 중단된 자동 업데이트 표시도 정리)
+#      자동화가 실행 중이면 건드리지 않고 멈춤 (검은 창을 닫고 다시 실행)
+#   3) 필요한 부품(opencv-python, numpy) 설치 (2와 같은 updater.py 가 처리)
 #   4) windrunner 폴더 열기
 
 $ErrorActionPreference = 'Stop'
@@ -70,19 +73,17 @@ try {
     Expand-Archive $zip -DestinationPath $tmp -Force
     $src = Get-ChildItem $tmp -Directory | Select-Object -First 1
     $isUpdate = Test-Path (Join-Path $Dir 'guide_auto.py')
-    New-Item -ItemType Directory -Force $Dir | Out-Null
-    Copy-Item (Join-Path $src.FullName '*') $Dir -Recurse -Force
-    Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    [IO.File]::WriteAllText((Join-Path $Dir '.version'), $sha)
-    if ($isUpdate) { Ok "새 버전으로 업데이트됨 ($($sha.Substring(0,7)))" } else { Ok "설치됨 ($($sha.Substring(0,7)))" }
 
-    # ---------------------------------------------------------------- 3. 부품
-    Step 3 '필요한 부품 설치 (opencv-python, numpy)'
-    & $py -m pip install --disable-pip-version-check -q -r (Join-Path $Dir 'requirements.txt')
-    if ($LASTEXITCODE -ne 0) { Fail '부품 설치(pip) 실패 - 인터넷 연결을 확인하세요.' }
-    & $py -c "import cv2, numpy"
-    if ($LASTEXITCODE -ne 0) { Fail '부품 확인 실패' }
-    Ok '완료'
+    # ---------------------------------------------------------------- 3. 설치 + 부품
+    Step 3 '프로그램 설치 + 필요한 부품 설치 (opencv-python, numpy)'
+    # 내려받은 버전의 updater.py 가 설치 폴더를 잠그고 자동 업데이트와 같은 절차로 교체한 뒤 부품까지 준비함
+    & $py (Join-Path $src.FullName 'updater.py') --install --target $Dir --zip $zip --sha $sha
+    $code = $LASTEXITCODE
+    Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    if ($code -eq 2) { Fail '자동화가 실행 중입니다. run_guide.bat 검은 창을 닫고 같은 명령을 다시 붙여넣으세요.' }
+    if ($code -eq 3) { Fail '부품 설치(pip) 실패 - 인터넷 연결을 확인하세요. (프로그램 파일은 설치됨, run_guide.bat 실행 시 다시 시도)' }
+    if ($code -ne 0) { Fail "프로그램 설치 실패 (코드 $code)" }
+    if ($isUpdate) { Ok "새 버전으로 업데이트됨 ($($sha.Substring(0,7)))" } else { Ok "설치됨 ($($sha.Substring(0,7)))" }
 
     # ---------------------------------------------------------------- 4. 끝
     Step 4 '설치 완료'
