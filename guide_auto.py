@@ -71,6 +71,7 @@ RELAUNCH_WAIT_SEC = 40       # 게임 실행 후 로딩 대기
 STUCK_SEC = 180              # 기본 화면이 아닌 같은 화면이 이 시간 넘게 그대로면 ESC 한 번
 EXIT_FAIL_GIVEUP = 3         # 뽑기 후 복귀 실패가 n번 연속이면 복귀 시도 중단
 ERROR_RESET_AFTER = 3        # 알 수 없는 오류 n회 연속 → 내부 상태 초기화
+FRAME_MAX_AGE_SEC = 4.0      # 화면을 읽은 뒤 이 시간이 지났으면 그 화면 기준으로 누르지 않음 (다음 주기에 새로 캡처)
 
 KEY_ESC = 111                # Android KEYCODE_ESCAPE (소환 화면 닫기)
 MUMU_EXE_NAMES = {"mumunxdevice.exe", "mumuplayer.exe", "nemuplayer.exe"}  # MuMu 화면 창 프로세스
@@ -175,6 +176,8 @@ HOTDEAL_WON_TH = 0.85                      # 버튼 속 "₩" 흰 글자 (≤0.7
 HOTDEAL_BTN_BLUE_PX = 4000                 # 버튼 파란 픽셀 수 (핫딜 9300~12260, 빛나는 연출에 따라 변함)
 HOTDEAL_CLOSE_TAP = (490, 1201)            # 팝업 바깥 = 가이드 클리어 수령 때 누르는 자리 (구매 버튼과 떨어져 있음)
 HOTDEAL_BTN_MARGIN = 40                    # 탭 위치가 구매 버튼에서 이만큼 안쪽으로 가까우면 절대 누르지 않음
+HOTDEAL_GUARD_PAD = 120                    # 구매 버튼 거리 검사 영역: 버튼 탐색 영역 + 닫기 위치 위아래 이만큼 (가로는 화면 전체)
+HOTDEAL_BLOB_MIN_PX = 300                  # 이보다 작은 파란 덩어리는 버튼으로 보지 않음 (반짝임 등)
 HOTDEAL_VERIFY_SEC = 6                     # 탭 후 기본 화면으로 돌아왔는지 확인하는 시간
 
 # ---- 모드: 돌파 버튼 ----
@@ -210,11 +213,16 @@ EXIT_CONFIG = 4              # 설치/설정 문제 (adb.exe 없음 등) → run
 BASE = os.path.dirname(os.path.abspath(__file__))
 TPL_DIR = os.path.join(BASE, "templates")
 LOG_DIR = os.path.join(BASE, "logs")
-sys.stdout.reconfigure(encoding="utf-8")
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
 
 BASE_STATES = ("REPEAT", "GUIDE_CLEAR", "GUIDE_SUMMON", "GUIDE_PROGRESS", "DAILY_CLEAR", "DAILY_PROGRESS",
                "BASE_NO_PANEL")
 CLEAR_STATES = {"GUIDE_CLEAR": "GUIDE_PROGRESS", "DAILY_CLEAR": "DAILY_PROGRESS"}   # 클리어 → 같은 패널의 진행 중
+ACT_STATES = ("DEFEAT", "HOTDEAL", "REPEAT", "GUIDE_CLEAR", "DAILY_CLEAR", "GUIDE_SUMMON")   # 누르는 상태
+BREAK_STATES = ("GUIDE_PROGRESS", "DAILY_PROGRESS", "BASE_NO_PANEL")      # 클리어 모드에서 돌파를 누르는 상태
 
 
 # ----------------------------- ADB -----------------------------
@@ -342,32 +350,48 @@ def _boot_id(d):
     return out or d
 
 
-def pick_serial():
-    """시작할 때 한 번만 호출: 대상 기기 결정"""
-    if SERIAL:
-        return SERIAL
+def _connect_default_ports():
     for port in (16384, 7555, 5555):        # MuMu 기본 포트 시도 (실패해도 무관)
         try:
             subprocess.run([ADB, "connect", f"127.0.0.1:{port}"], capture_output=True, timeout=5)
         except subprocess.SubprocessError:
             pass
+
+
+def _game_focused(d):
+    """기기 d 의 맨 앞 화면이 게임이면 True (조회 실패는 False)"""
+    try:
+        focus = subprocess.run([ADB, "-s", d, "shell", "dumpsys window | grep mCurrentFocus"],
+                               capture_output=True, text=True, timeout=10).stdout
+    except subprocess.SubprocessError:
+        return False
+    return GAME_PACKAGE in (focus or "")
+
+
+def pick_serial():
+    """시작할 때 한 번만 호출: 대상 기기 결정.
+    같은 기기의 여러 연결(emulator-5554 / 127.0.0.1:포트)을 먼저 하나로 합친 뒤,
+    게임이 떠 있는 기기가 딱 하나일 때만 자동 선택한다. 둘 이상이면 SERIAL 지정을 요구한다."""
+    if SERIAL:
+        return SERIAL
+    _connect_default_ports()
     devs = _list_devices()
     if not devs:
         raise SystemExit("연결된 안드로이드 기기가 없습니다. MuMu Player 를 실행하세요.")
     # emulator-NNNN (로컬 연결)이 127.0.0.1:포트 (네트워크 연결)보다 잘 끊기지 않으므로 우선
     devs.sort(key=lambda d: 0 if d.startswith("emulator-") else 1)
-    for d in devs:                           # 게임이 화면에 떠 있는 기기 우선
-        try:
-            focus = subprocess.run([ADB, "-s", d, "shell", "dumpsys window | grep mCurrentFocus"],
-                                   capture_output=True, text=True, timeout=10).stdout
-        except subprocess.SubprocessError:
-            continue
-        if GAME_PACKAGE in focus:
-            return d
     uniq = {}                                # 같은 기기의 여러 연결은 하나로 (emulator- 가 앞이라 그쪽이 남음)
     for d in devs:
         uniq.setdefault(_boot_id(d), d)
     devs = list(uniq.values())
+    in_game = [d for d in devs if _game_focused(d)]
+    if len(in_game) == 1:
+        return in_game[0]
+    if len(in_game) > 1:
+        fatal("게임이 화면에 떠 있는 기기가 여러 대입니다: " + ", ".join(in_game) + "\n"
+              "  엉뚱한 기기를 조작하지 않도록 멈춥니다 (1분마다 다시 확인).\n"
+              "  user_settings.py 에 SERIAL = \"기기이름\" 을 적어 대상 기기를 지정하세요. "
+              "(MuMu 창이 여러 개면 MUMU_WINDOW_TITLE 도 함께 지정)")
     mumu = [d for d in devs if _is_mumu_serial(d)]
     if len(devs) == 1 or len(mumu) == 1:     # 후보가 하나뿐일 때만 (게임은 나중에 자동 실행됨)
         return devs[0] if len(devs) == 1 else mumu[0]
@@ -766,17 +790,43 @@ def _feat(s, roi, name, fn):
                                            cv2.TM_CCOEFF_NORMED))[1]
 
 
+def hotdeal_guard_roi(tap=None):
+    """구매 버튼 거리 검사 영역: 버튼 탐색 영역 + 닫기 위치 주변 (가로는 화면 전체).
+    버튼이 탐색 영역 밖(아래)으로 늘어나도 닫기 위치 근처까지는 실제 버튼 경계를 본다."""
+    tx, ty = HOTDEAL_CLOSE_TAP if tap is None else tap
+    y1 = max(0, min(HOTDEAL_BTN_ROI[1], ty - HOTDEAL_GUARD_PAD))
+    y2 = min(SCREEN_SIZE[1], max(HOTDEAL_BTN_ROI[3], ty + HOTDEAL_GUARD_PAD))
+    return (0, y1, SCREEN_SIZE[0], y2)
+
+
+def blue_blobs(s, roi):
+    """roi 안의 파란 덩어리들 → [(x1, y1, x2, y2), ...] 큰 것부터 (화면 기준 좌표)"""
+    x1, y1, x2, y2 = roi
+    m = _blue_mask(s[y1:y2, x1:x2])
+    n, _, stats, _ = cv2.connectedComponentsWithStats((m > 0).astype(np.uint8), connectivity=8)
+    blobs = []
+    for i in range(1, n):
+        bx, by, bw, bh, area = (int(v) for v in stats[i])
+        if area >= HOTDEAL_BLOB_MIN_PX:
+            blobs.append((area, (bx + x1, by + y1, bx + bw - 1 + x1, by + bh - 1 + y1)))
+    return [b for _, b in sorted(blobs, reverse=True)]
+
+
 def hotdeal_scores(s):
     """핫딜 팝업 요소별 점수 + 구매 버튼 영역"""
     x1, y1, x2, y2 = HOTDEAL_BTN_ROI
     blue = _blue_mask(s[y1:y2, x1:x2])
-    ys, xs = np.nonzero(blue)
-    btn = (int(xs.min()) + x1, int(ys.min()) + y1, int(xs.max()) + x1, int(ys.max()) + y1) if len(xs) else None
+    guard = hotdeal_guard_roi()
+    blobs = blue_blobs(s, guard)
+    bx1, by1, bx2, by2 = HOTDEAL_BTN_ROI
+    btn = next((b for b in blobs if b[0] < bx2 and b[2] >= bx1 and b[1] < by2 and b[3] >= by1), None)
+    # 구매 버튼(버튼 탐색 영역에 걸친 가장 큰 파란 덩어리)이 검사 영역 가장자리에 닿으면 버튼 경계를 확정할 수 없음
+    uncertain = bool(btn) and (btn[1] <= guard[1] or btn[3] >= guard[3] - 1)
     return {"word": _feat(s, HOTDEAL_TITLE_ROI, "hotdeal_word", _soft_white),
             "pkg": _feat(s, HOTDEAL_TITLE_ROI, "support_package", _soft_white),
             "timer": _feat(s, HOTDEAL_TIMER_ROI, "timer_clock", _blue_mask),
             "won": _feat(s, HOTDEAL_BTN_ROI, "won_sign", _soft_white),
-            "blue": int((blue > 0).sum()), "btn": btn}
+            "blue": int((blue > 0).sum()), "btn": btn, "blobs": blobs, "uncertain": uncertain}
 
 
 def is_hotdeal(s):
@@ -787,13 +837,16 @@ def is_hotdeal(s):
         return None
     why = (f"핫딜 {sc['word']:.2f} / 지원 패키지 {sc['pkg']:.2f} / 시계 {sc['timer']:.2f} / "
            f"₩ {sc['won']:.2f} / 버튼 파랑 {sc['blue']}px")
-    return {"tap": HOTDEAL_CLOSE_TAP, "btn": sc["btn"], "why": why}
+    return {"tap": HOTDEAL_CLOSE_TAP, "btn": sc["btn"], "blobs": sc["blobs"], "uncertain": sc["uncertain"],
+            "why": why}
 
 
 def tap_hits_button(xy, btn, margin=HOTDEAL_BTN_MARGIN):
-    """탭 위치가 구매 버튼(+여유) 안이면 True → 절대 누르지 않음"""
+    """탭 위치가 구매 버튼(+여유) 안이면 True → 절대 누르지 않음. btn 은 사각형 하나 또는 사각형 목록"""
     if btn is None:
         return False
+    if btn and isinstance(btn[0], (tuple, list)):
+        return any(tap_hits_button(xy, b, margin) for b in btn)
     x, y = xy
     return btn[0] - margin <= x <= btn[2] + margin and btn[1] - margin <= y <= btn[3] + margin
 
@@ -855,9 +908,13 @@ def read_screen(s):
 
 
 # ------------------------- MuMu 창 최소화 감지 -------------------------
-_user32 = ctypes.windll.user32
-_kernel32 = ctypes.windll.kernel32
-_EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+# Windows 에서만 동작. 그 밖의 OS(자가 점검·CI)에서는 창을 찾지 못한 것(None)으로 처리한다.
+if os.name == "nt":
+    _user32 = ctypes.windll.user32
+    _kernel32 = ctypes.windll.kernel32
+    _EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+else:
+    _user32 = _kernel32 = _EnumProc = None
 
 
 def _exe_name(hwnd):
@@ -883,6 +940,8 @@ def _window_title(hwnd):
 
 
 def mumu_windows():
+    if _user32 is None:
+        return []
     found = []
 
     def cb(hwnd, _):
@@ -956,21 +1015,57 @@ MODE_FILE = os.path.join(BASE, "mode.txt")   # 자동 업데이트가 덮어쓰�
 MODE_NAMES = {"clear": "클리어 (돌파 누름)", "idle": "방치 (돌파 안 누름)"}
 
 
-def load_mode():
+_mode_problem = None    # 마지막으로 안내한 mode.txt 문제 (같은 안내를 반복하지 않음)
+
+
+def read_mode_file():
+    """mode.txt → ("clear"/"idle", None) / (None, None)=파일 없음 / (None, 문제 설명)=읽을 수 없거나 모르는 값.
+    메모장에서 UTF-8(BOM 포함)·UTF-16 으로 저장해도 읽는다."""
     try:
-        with open(MODE_FILE, encoding="utf-8") as f:
-            m = f.read().strip().lower()
-        if m in MODE_NAMES:
-            return m
-    except OSError:
-        pass
+        with open(MODE_FILE, "rb") as f:
+            raw = f.read(4096)
+    except FileNotFoundError:
+        return None, None
+    except OSError as e:
+        return None, f"읽기 실패 ({e})"
+    try:
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw.decode("utf-16")
+        else:
+            text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None, "글자 인코딩을 읽을 수 없음 (UTF-8 로 저장하세요)"
+    m = text.strip().strip("\ufeff").lower()
+    if m in MODE_NAMES:
+        return m, None
+    return None, f"모르는 값 {m[:20]!r} (clear 또는 idle)"
+
+
+def _mode_warn(problem):
+    global _mode_problem
+    if problem and problem != _mode_problem:
+        log(f"  ! mode.txt {problem} - 무시함. C(클리어) / I(방치) 키로 다시 고르면 고쳐집니다.")
+    _mode_problem = problem
+
+
+def load_mode():
+    """시작할 때 모드. 파일이 없으면 DEFAULT_MODE, 읽을 수 없거나 모르는 값이면 안전한 방치 모드"""
+    m, problem = read_mode_file()
+    _mode_warn(problem)
+    if m:
+        return m
+    if problem:
+        return "idle"
     return DEFAULT_MODE if DEFAULT_MODE in MODE_NAMES else "idle"
 
 
 def save_mode(m):
+    """임시 파일에 쓴 뒤 교체 (쓰는 도중 꺼져도 mode.txt 가 깨지지 않음)"""
+    tmp = MODE_FILE + ".tmp"
     try:
-        with open(MODE_FILE, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(m + "\n")
+        os.replace(tmp, MODE_FILE)
     except OSError:
         pass
 
@@ -1210,9 +1305,15 @@ class Bot:
         새 팝업이면 탭하기 전 화면을 한 장 저장. 실패하면 오류 화면도 한 장만 저장하고,
         그 뒤로는 캡처 없이 다음 주기마다 다시 탭하며 기본 화면 복귀를 계속 감시한다 (봇은 멈추지 않음).
         핫딜은 몇 시간 뒤 저절로 사라진다."""
-        if tap_hits_button(info["tap"], info["btn"]):
+        blobs = info.get("blobs") or ([info["btn"]] if info.get("btn") else [])
+        problem = None
+        if info.get("uncertain"):
+            problem = f"구매 버튼 {info['btn']} 의 경계를 확정할 수 없어"
+        elif tap_hits_button(info["tap"], blobs):
+            problem = f"닫기 위치 {info['tap']} 가 구매 버튼 {info['btn']} 근처라"
+        if problem:
             if not self.hotdeal_failed:
-                log(f"  [핫딜 오류] 닫기 위치 {info['tap']} 가 구매 버튼 {info['btn']} 근처라 누르지 않음 - "
+                log(f"  [핫딜 오류] {problem} 누르지 않음 (다음 주기에 다시 확인) - "
                     "화면 저장: " + save_shot(s, "hotdeal_error"))
                 self.hotdeal_failed = True
             return
@@ -1263,17 +1364,20 @@ class Bot:
         self.adb_fail += 1
         log(f"ADB 오류 {self.adb_fail}회 연속: {e}")
         if self.adb_fail == ADB_RESTART_AFTER:
-            self.heal("ADB 서버 재시작")
-            try:
-                restart_adb_server()
-            except Exception as e2:
-                log(f"  ADB 서버 재시작 실패: {e2}")
+            if self.dry:                   # dry-run 은 공유 ADB 서버(다른 에뮬레이터·개발 도구도 사용)를 건드리지 않음
+                log("  [자동복구] ADB 서버 재시작 필요 - dry-run 이라 하지 않음")
+            else:
+                self.heal("ADB 서버 재시작")
+                try:
+                    restart_adb_server()
+                except Exception as e2:
+                    log(f"  ADB 서버 재시작 실패: {e2}")
         if self.adb_fail >= ADB_BACKOFF_AFTER:
             if mumu_minimized() is None:
                 log(f"  ! MuMu Player 창이 보이지 않음 - MuMu 를 켜 주세요. {ADB_BACKOFF_SEC}초마다 다시 확인")
             else:
                 log(f"  ! MuMu 는 켜져 있지만 연결 안 됨 - {ADB_BACKOFF_SEC}초마다 다시 시도")
-            if self.adb_fail % ADB_BACKOFF_AFTER == 0:   # 가끔씩 서버 재시작도 다시 시도
+            if self.adb_fail % ADB_BACKOFF_AFTER == 0 and not self.dry:   # 가끔씩 서버 재시작도 다시 시도
                 try:
                     restart_adb_server()
                 except Exception:
@@ -1355,17 +1459,19 @@ class Bot:
 
     def check_update(self, state):
         """UPDATE_CHECK_HOURS 마다 새 버전 확인. 있으면 기본 화면일 때(뽑기 등 동작 중이 아닐 때) 종료 코드 3 으로
-        끝내서 run.py 가 업데이트 후 다시 실행하게 함"""
+        끝내서 run.py 가 업데이트 후 다시 실행하게 함.
+        확인을 했으면 True (인터넷 확인에 시간이 걸려 그 사이 화면이 바뀌었을 수 있음 → 호출한 쪽은 이번 화면으로 누르지 않음)"""
         if not AUTO_UPDATE or self.dry or time.time() < self.next_update_check:
-            return
+            return False
         if state not in BASE_STATES or self.exit_pending:
-            return                    # 안전한 순간까지 미룸
+            return False              # 안전한 순간까지 미룸
         self.next_update_check = time.time() + UPDATE_CHECK_HOURS * 3600
         new = updater.update_available()
         if new:
             sha, msg, date = new
             log(f"[업데이트] 새 버전 발견 ({sha[:7]} \"{msg}\", {date[:10]}) - 업데이트 후 다시 시작합니다")
             raise SystemExit(EXIT_UPDATE)
+        return True
 
     # 한 주기 ---------------------------------------------------------
     def tick(self):
@@ -1378,7 +1484,13 @@ class Bot:
             if self.check_game_front():
                 return
         if self.exit_pending:          # 지난번 뽑기 후 복귀를 못 끝냈으면 그것부터
-            if self.escape_to_base():
+            try:
+                back = self.escape_to_base()
+            except ResolutionError:    # 복귀 상태는 유지 (해상도가 돌아오면 이어서 복귀)
+                if self.check_game_front():   # 게임이 꺼져 MuMu 홈 화면(가로)이 보임 → 게임 다시 실행
+                    return
+                raise
+            if back:
                 self.exit_fail = 0
             else:
                 self.exit_fail += 1
@@ -1394,9 +1506,11 @@ class Bot:
             if self.check_game_front():    # 게임이 꺼져 MuMu 홈 화면(가로)이 보임 → 해상도 안내 대신 게임 다시 실행
                 return
             raise
+        frame_at = time.time()
         state, info = read_screen(s)
         self.check_stuck(state, s)
-        self.check_update(state)
+        if self.check_update(state):
+            return                     # 업데이트 확인(인터넷) 사이에 화면이 바뀌었을 수 있음 → 다음 주기에 새 화면으로
 
         if state != self.last_state and not (state == "DEFEAT" and self.last_state == "DEFEAT_LIMIT"):
             waiting = state in ("OTHER", "SUMMON_SCREEN", "SUMMON_RESULT", "CLOSE_TEXT", "BASE_NO_PANEL")
@@ -1423,6 +1537,12 @@ class Bot:
 
         if self.hotdeal_tries and state in BASE_STATES:   # 실패 후 감시 중이던 핫딜이 닫힘 (만료 등)
             self.hotdeal_done(state)
+
+        age = time.time() - frame_at
+        if age > FRAME_MAX_AGE_SEC:    # 판정이 늦어진 사이 화면이 바뀌었을 수 있음 → 지난 화면 좌표로 누르지 않음
+            if state in ACT_STATES or (self.mode == "clear" and state in BREAK_STATES):
+                log(f"  ! 화면을 읽은 지 {age:.1f}초 지남 - 지난 화면으로 누르지 않고 다음 주기에 다시 확인")
+            return
 
         if state == "DEFEAT":
             self.on_defeat(info["tap"])
@@ -1468,7 +1588,7 @@ class Bot:
             if time.time() < self.summon_block_until:
                 return
             self.do_summon(info["tap"])
-        elif state in ("GUIDE_PROGRESS", "DAILY_PROGRESS", "BASE_NO_PANEL") and self.mode == "clear":
+        elif state in BREAK_STATES and self.mode == "clear":
             # 클리어 모드: 수령할 미션이 없는 기본 화면에서 돌파 버튼이 보이면 누름 (실패해도 계속)
             bt = find_breakthrough(s)
             if bt:
@@ -1488,7 +1608,7 @@ class Bot:
                 "MuMu 오른쪽 위 ⋮ → 디바이스 설정 → 화면 → 해상도 설정에서 900 x 1600 으로 바꾸세요. "
                 f"바꿀 때까지 아무것도 누르지 않고 {BAD_RES_WAIT_SEC}초마다 다시 확인합니다.")
             self.bad_res = size
-        self.exit_pending = False
+        # 복귀 중(exit_pending)이었다면 그 상태는 유지: 해상도가 돌아오면 새 화면을 읽고 기본 화면까지 이어서 복귀
         self.last_state = None
         return BAD_RES_WAIT_SEC
 
@@ -1499,15 +1619,21 @@ class Bot:
             log(f"[모드] {MODE_NAMES[m]} 로 변경 ({why})")
 
     def check_mode(self):
-        """키 입력(C/I) 또는 mode.txt 수정으로 모드 변경"""
-        k = read_mode_key()
-        if k:
-            self.set_mode(k, "키 입력")
-        else:
-            m = load_mode()
-            if m != self.mode:
+        """키 입력(C/I) 또는 mode.txt 수정으로 모드 변경.
+        mode.txt 를 읽을 수 없으면 안내만 한 번 하고 지금 모드를 유지 (봇을 멈추지 않음)"""
+        try:
+            k = read_mode_key()
+            if k:
+                self.set_mode(k, "키 입력")
+                _mode_warn(None)
+                return
+            m, problem = read_mode_file()
+            _mode_warn(problem)
+            if m and m != self.mode:
                 self.mode = m
                 log(f"[모드] {MODE_NAMES[m]} 로 변경 (mode.txt)")
+        except Exception as e:             # 모드 확인 문제로 자동화가 꺼지지 않게
+            log(f"  ! 모드 확인 실패 - 지금 모드 유지: {e!r}")
 
     def sleep(self, sec):
         """대기하면서 모드 전환 키를 바로 반영"""
@@ -1516,26 +1642,30 @@ class Bot:
             self.check_mode()
             time.sleep(min(0.2, max(0, end - time.time())))
 
+    def run_once(self):
+        """한 주기 실행 + 오류 처리 → 다음 주기까지 기다릴 시간(초)"""
+        wait = None
+        self.acted = False
+        try:
+            self.tick()
+            if self.acted:
+                wait = ACTION_INTERVAL_SEC
+            self.on_ok()
+        except ResolutionError as e:
+            wait = self.on_bad_resolution(str(e))
+            self.on_ok()
+        except (AdbError, subprocess.SubprocessError) as e:
+            wait = self.on_adb_fail(e)
+        except Exception as e:
+            self.on_error(e)
+        return wait or INTERVAL_SEC
+
     def run(self):
         log(f"시작 - 기기 {DEV}, {INTERVAL_SEC}초 주기" + (" (dry-run)" if self.dry else ""))
         log(f"[모드] {MODE_NAMES[self.mode]}  - 바꾸려면 이 창에서 C(클리어) / I(방치) 키")
         try:
             while True:
-                wait = None
-                self.acted = False
-                try:
-                    self.tick()
-                    if self.acted:
-                        wait = ACTION_INTERVAL_SEC
-                    self.on_ok()
-                except ResolutionError as e:
-                    wait = self.on_bad_resolution(str(e))
-                    self.on_ok()
-                except (AdbError, subprocess.SubprocessError) as e:
-                    wait = self.on_adb_fail(e)
-                except Exception as e:
-                    self.on_error(e)
-                self.sleep(wait or INTERVAL_SEC)
+                self.sleep(self.run_once())
         except KeyboardInterrupt:
             log(f"종료 - 가이드 {self.cnt['guide']} / 일일 {self.cnt['daily']} / 반복 {self.cnt['repeat']} / "
                 f"30회 뽑기 {self.cnt['summon']} / 재도전 {self.cnt['retry']}")
@@ -1551,5 +1681,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="윈드러너 키우기 가이드 미션 자동 루프")
     ap.add_argument("--dry-run", action="store_true", help="판정만 출력하고 탭/ESC 하지 않음")
     a = ap.parse_args()
+    if not os.environ.get(updater.LOCK_ENV):   # run.py 없이 직접 실행: 같은 폴더의 다른 실행과 겹치지 않게 잠금
+        try:
+            updater.acquire_lock()
+        except updater.AlreadyRunning:
+            print(updater.ALREADY_RUNNING_MSG, flush=True)
+            sys.exit(1)
     init_adb()
     Bot(a.dry_run).run()

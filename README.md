@@ -59,7 +59,7 @@ ADB로 화면을 캡처한 뒤 OpenCV 템플릿 매칭과 색상 판정으로 �
 |---|---|
 | 1/4 | Python이 없으면 설치. `winget`이 있으면 winget으로, **없으면 python.org에서 직접 내려받아** 설치 |
 | 2/4 | 바탕화면을 찾아(OneDrive 바탕화면 포함) `windrunner` 폴더를 만들고 최신 프로그램을 내려받음 (**Git 필요 없음**) |
-| 3/4 | 필요한 부품(opencv-python, numpy) 설치 |
+| 3/4 | 프로그램 파일 설치(자동 업데이트와 같은 절차: 검사 → 백업 → 교체) + 필요한 부품(opencv-python, numpy) 설치 |
 | 4/4 | `windrunner` 폴더 창을 열어 줌 |
 
 `[4/4] 설치 완료`가 뜨고 `windrunner` 폴더 창이 열리면 끝입니다.
@@ -93,6 +93,10 @@ ADB로 화면을 캡처한 뒤 OpenCV 템플릿 매칭과 색상 판정으로 �
 - 켜 둔 상태에서도 **1시간마다** 확인합니다. 새 버전이 있으면 뽑기 같은 동작 중이 아닌 기본 화면일 때
   잠깐 멈추고 업데이트한 뒤 **자동으로 다시 시작**합니다. 검은 창에 `[업데이트] 새 버전 발견 ...`이 표시됩니다.
 - 로그(`logs/`), 개인 설정(`user_settings.py`), 모드(`mode.txt`)는 업데이트해도 그대로 남습니다.
+  새 버전에서 없어진 프로그램 파일은 정리되고, 직접 넣은 템플릿 파일은 남습니다.
+- 업데이트 후 부품(pip) 설치가 실패하면 실행하지 않고, **다음에 `run_guide.bat`을 실행할 때 설치를 다시 시도**합니다.
+- 인터넷이 끊겨 있으면 지금 버전으로 그대로 실행합니다. `user_settings.py`에 `AUTO_UPDATE = False`를 적으면 새 버전을 확인만 하고 적용하지 않습니다.
+- 같은 `windrunner` 폴더에서 `run_guide.bat`을 두 번 실행하면 두 번째 창은 시작하지 않습니다 (같은 화면을 두 프로그램이 누르지 않도록).
 
 > **2026-11-11 이전에 설치하신 분**은 자동 업데이트 기능이 없는 버전입니다.
 > **2단계의 한 줄을 한 번만 다시 붙여넣어** 주세요. 그 뒤로는 자동으로 업데이트됩니다.
@@ -109,7 +113,11 @@ ADB로 화면을 캡처한 뒤 OpenCV 템플릿 매칭과 색상 판정으로 �
 | `adb.exe 를 찾을 수 없습니다` | MuMu Player를 켠 상태로 두면 설치 위치를 자동으로 찾습니다 (1분마다 다시 시도). 그래도 안 되면 `user_settings.py`에 `ADB_PATH = r"실제 adb.exe 경로"` 추가 |
 | `게임이 실행 중인 기기를 찾지 못했고, 연결된 기기가 여러 대입니다` | 게임을 켠 뒤 다시 실행하거나, `user_settings.py`에 `SERIAL = "emulator-5556"`처럼 대상 기기 지정 |
 | `화면 크기가 ... 입니다` | MuMu 해상도를 900x1600(세로)으로 변경. 바꾸면 자동으로 재개 |
-| `지난 업데이트가 중간에 실패해 ... 실행하지 않습니다` | 2단계의 한 줄을 다시 붙여넣어 재설치 (`logs/`, `user_settings.py`는 유지) |
+| `지난 업데이트가 중간에 실패해 ... 실행하지 않습니다` | 2단계의 한 줄을 다시 붙여넣어 재설치 (`logs/`, `user_settings.py`는 유지). 재설치가 끝나면 인터넷이 없어도 실행됩니다 |
+| `실행에 필요한 부품을 준비하지 못해 실행하지 않습니다` | 인터넷 연결을 확인하고 `run_guide.bat`을 다시 실행 (설치를 이어서 시도) |
+| `이 폴더의 자동화가 이미 실행 중입니다` | 이미 열려 있는 검은 창을 사용하거나, 그 창을 닫고 다시 실행. 설치 명령도 실행 중에는 파일을 바꾸지 않으니 창을 닫고 다시 붙여넣기 |
+| `게임이 화면에 떠 있는 기기가 여러 대입니다` | MuMu를 여러 개 켠 경우. `user_settings.py`에 `SERIAL = "emulator-5556"`처럼 대상 기기를, `MUMU_WINDOW_TITLE`에 그 창 제목을 지정 |
+| `mode.txt ... 무시함` | `mode.txt`를 메모장에서 `clear` 또는 `idle` 한 단어로 저장하거나, 검은 창에서 `C` / `I` 키로 다시 고르기 |
 
 ### (선택) 개발자용 설치·실행
 - **Git으로 받기**
@@ -288,7 +296,9 @@ run_guide.bat → run.py (실행 관리자)
 ### 1. 제보 파일 만들기
 1. 문제가 생긴 직후, `windrunner` 폴더의 **`bug_report.bat`을 더블클릭**합니다.
 2. 바탕화면에 **`windrunner_bug_report_날짜_시간.zip`** 이 생기고 폴더 창이 열립니다.
-   - 안에 들어가는 것: 최근 3일 로그, 오류 화면 캡처, 지금 게임 화면, 환경 정보, 상황 설명 양식
+   - 안에 들어가는 것: 최근 3일 로그, 오류 화면 캡처 중 고른 것, 지금 게임 화면(고른 경우), 환경 정보, 상황 설명 양식
+   - 만들기 전에 넣을 화면 캡처 목록을 보여 줍니다. `Enter` = 모두, `n` = 넣지 않음, 번호(예: `1,3,5-7`) = 그것만.
+     캡처는 `windrunner\logs` 폴더에서 미리 볼 수 있습니다. 로그와 환경 정보의 사용자 폴더 경로(계정 이름)는 `%USERPROFILE%`로 가려집니다.
    - 게임 화면이 그대로 있을 때 만들면 더 좋습니다.
 
 ### 2. 보내기
@@ -347,14 +357,16 @@ templates/           인식용 이미지 조각
     chat/            채팅 아이콘 (말풍선, 길드 방패, 지구본. 여기 넣은 파일은 모두 채팅 아이콘으로 인식)
   hotdeal/           핫딜 팝업 공통 요소 ('핫딜!', '지원 패키지', 시계, ₩)
   breakthrough_text.png  '돌파' 버튼 글자
-test_*.py            자가 점검 (python test_base_screen.py / test_summon_cost.py / test_summon_defeat.py / test_hotdeal_mode.py → ok)
+test_*.py            자가 점검 (각각 python test_xxx.py → ok. GitHub Actions 가 Windows·Linux 에서 매번 실행)
+  test_updater.py        설치·업데이트·재시작 계약 (부품 설치 재시도, 중단된 업데이트 복구, 빠진 파일 정리, 중복 실행 잠금)
+  test_runtime_guards.py 실행 중 안전장치 (지난 화면으로 누르지 않음, 해상도 변경 중 복귀 유지, dry-run, mode.txt, 기기 선택, 핫딜 구매 버튼)
 run_guide.bat        더블클릭 실행 → run.py
 run.py               실행 관리자 (시작 시 업데이트, 오류/업데이트 시 자동 재시작)
-updater.py           자동 업데이트 (GitHub 최신 버전 확인, ZIP 으로 파일 교체)
+updater.py           자동 업데이트·설치 (GitHub 최신 버전 확인, ZIP 으로 파일 교체, 부품 준비, 실행 잠금)
 bug_report.bat       버그 제보 파일(ZIP) 만들기 → make_report.py
-.github/             GitHub 이슈 오류 제보 양식
+.github/             GitHub 이슈 오류 제보 양식, 자가 점검 워크플로
 install.ps1          설치/업데이트 스크립트 (Python 설치, 바탕화면 windrunner 폴더에 내려받기)
-requirements.txt     opencv-python, numpy
+requirements.txt     opencv-python, numpy (검증한 버전 범위)
 .vscode/             VS Code 실행 구성
 ```
 
