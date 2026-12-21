@@ -203,6 +203,8 @@ curl -fsSL https://raw.githubusercontent.com/l1539ym-cyber/windrunner-guide-auto
 | 증상 | 해결 |
 |---|---|
 | `설치 실패` / `curl: ...` | 인터넷 연결을 확인하고 3단계 한 줄을 다시 붙여넣기 |
+| `run_guide.bat` 을 눌렀는데 아무 일도 없음 / 글자만 보임 | `.bat` 은 Windows 용입니다. 맥에서는 **`run_guide.command`** (제보는 `bug_report.command`) |
+| `git clone` 으로 받은 폴더에 `run_guide.command` 가 없음 / `Python 을 찾을 수 없습니다` | 맥에서는 `git clone` 대신 **3단계 설치 명령**을 쓰세요. 프로그램이 항상 홈 폴더의 `~/windrunner` 에 설치되고, 전용 Python·adb 와 자동 업데이트까지 준비됩니다 (클론한 폴더는 지워도 됨). 폴더 위치를 모르겠으면 터미널에서 `open ~/windrunner` |
 | `연결된 안드로이드 기기가 없습니다` | BlueStacks 가 켜져 있는지, **설정 → 고급 → ADB** 가 켜져 있는지 확인. 켜면 자동으로 이어서 연결합니다 |
 | `BlueStacks 와 연결 안 됨` 이 계속 | BlueStacks 를 다시 시작. ADB 설정에 보이는 주소가 `127.0.0.1:5555` 가 아니면 `user_settings.py` 에 `SERIAL = "127.0.0.1:포트번호"` 를 적기 |
 | `화면 크기가 ... 입니다` | 1단계대로 해상도를 **세로 900 x 1600** 으로. 바꾸면 자동으로 재개 |
