@@ -108,6 +108,12 @@ if os.name != "nt":
     import time
     import traceback
 
+    def settings(fd):
+        """터미널 설정. PENDIN 은 빼고 비교: macOS(BSD) 커널이 줄 단위 입력으로 돌아올 때 스스로 붙이는 표시"""
+        a = termios.tcgetattr(fd)
+        a[3] &= ~getattr(termios, "PENDIN", 0)
+        return a
+
     def child():
         def wait_key():
             select.select([0], [], [], 5)
@@ -115,7 +121,7 @@ if os.name != "nt":
         def say(msg):
             os.write(1, (msg + "\n").encode("utf-8"))
 
-        before = termios.tcgetattr(0)
+        before = settings(0)
         k = g.TerminalKeys()
         assert k.enable(), "터미널인데 키 입력을 켜지 못함"
         lflag = termios.tcgetattr(0)[3]
@@ -143,7 +149,8 @@ if os.name != "nt":
         assert g.read_mode_key() == "idle"
         assert g.read_mode_key() is None
         k.restore()
-        assert termios.tcgetattr(0) == before, "터미널 설정을 되돌리지 않음"
+        after = settings(0)
+        assert after == before, f"터미널 설정을 되돌리지 않음: {before} → {after}"
         say("PASS")
 
     pid, master = pty.fork()
