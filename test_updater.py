@@ -4,10 +4,13 @@
   2) 중단된 자동 업데이트 표시(.update_incomplete)가 있어도 재설치 후 오프라인 / AUTO_UPDATE=False 로 시작 가능
   3) 새 배포에서 빠진 파일은 지우고, 사용자가 직접 넣은 파일은 남김 (신규 설치와 같은 파일 구성)
   4) 같은 폴더에서 두 번째 실행은 잠금 때문에 시작하지 않음, 첫 실행이 끝나면 시작
-  5) run.py: 같은 SHA 재실행에서 부품 설치를 이어서 시도"""
+  5) run.py: 같은 SHA 재실행에서 부품 설치를 이어서 시도
+  6) (macOS·Linux) ZIP 의 실행 권한 유지 → 업데이트 후에도 run_guide.command 를 더블클릭으로 실행 가능
+  7) (macOS) adb 내려받기: 실행 권한·폴더 안 링크 유지, 폴더 밖 경로·링크 거부, 실패하면 기존 것 그대로"""
 import io
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,13 +22,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ORIG_BASE = u.BASE
 
 
-def make_zip(sha, files):
+def make_zip(sha, files, root=None, modes=None):
+    """modes: 이름 → 유닉스 파일 모드 (예: 0o100755 실행 파일, 0o120777 심볼릭 링크). GitHub ZIP 과 같은 방식으로 기록"""
     buf = io.BytesIO()
-    root = f"windrunner-guide-auto-{sha}/"
+    root = f"windrunner-guide-auto-{sha}/" if root is None else root
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr(root, "")
+        if root:
+            z.writestr(root, "")
         for name, data in files.items():
-            z.writestr(root + name, data)
+            info = zipfile.ZipInfo(root + name)
+            if modes and name in modes:
+                info.create_system = 3
+                info.external_attr = modes[name] << 16
+            z.writestr(info, data)
     return buf.getvalue()
 
 
@@ -57,6 +66,8 @@ calls = {"pip": 0, "imports": 0}
 pip_ok = {"v": True}
 u._pip_install = lambda: (calls.__setitem__("pip", calls["pip"] + 1), pip_ok["v"])[1]
 u._imports_ok = lambda: (calls.__setitem__("imports", calls["imports"] + 1), True)[1]
+real_ensure_adb = u.ensure_adb
+u.ensure_adb = lambda log=None: True           # macOS 에서도 점검 중에는 adb 를 내려받지 않음 (7번에서 따로 점검)
 u.time.sleep = lambda s: None
 quiet = lambda msg: None
 
@@ -181,6 +192,71 @@ try:
     assert run.update(False) is True and calls["pip"] == n + 1, "같은 SHA 재실행에서 설치를 건너뜀"
     u.check_and_update = lambda apply=True: u.BROKEN
     assert run.update(False) is False
+
+    if os.name != "nt":
+        # 6) 실행 권한: GitHub ZIP 에 실행 파일로 기록된 것만 실행 가능하게 설치 (업데이트로 바뀌어도 유지)
+        files = {**BASE_FILES, "run_guide.command": "#!/bin/bash\necho hi\n"}
+        modes = {"run_guide.command": 0o100755}
+        d = fresh_dir()
+        u.apply_update("e" * 40, quiet, data=make_zip("e", files, modes=modes))
+        cmd = os.path.join(d, "run_guide.command")
+        assert os.access(cmd, os.X_OK), "run_guide.command 실행 권한이 사라짐"
+        assert not os.access(os.path.join(d, "run.py"), os.X_OK), "일반 파일에 실행 권한이 생김"
+        files["run_guide.command"] = "#!/bin/bash\necho v2\n"
+        u.apply_update("f" * 40, quiet, data=make_zip("f", files, modes=modes))
+        assert os.access(cmd, os.X_OK), "업데이트 후 run_guide.command 실행 권한이 사라짐"
+
+        # 7) adb 내려받기 (macOS 동작을 흉내: 가짜 platform-tools ZIP)
+        adb_files = {"adb": "#!/bin/sh\nexit 0\n", "lib64/libx.dylib": "x", "lib64/link.dylib": "libx.dylib",
+                     "NOTICE.txt": "n"}
+        adb_modes = {"adb": 0o100755, "lib64/link.dylib": 0o120777}
+        d = fresh_dir()
+        z = zipfile.ZipFile(io.BytesIO(make_zip("", adb_files, root="platform-tools/", modes=adb_modes)))
+        out = os.path.join(d, "pt")
+        u._extract_dir(z, "platform-tools/", out)
+        assert os.access(os.path.join(out, "adb"), os.X_OK), "adb 실행 권한이 사라짐"
+        assert os.path.islink(os.path.join(out, "lib64", "link.dylib")), "폴더 안 링크를 만들지 않음"
+        for bad_name, bad_mode, data in (("../evil", 0o100644, "x"),                # 폴더 밖 경로
+                                         ("evil_link", 0o120777, "../../etc"),     # 폴더 밖을 가리키는 링크
+                                         ("abs_link", 0o120777, "/etc/passwd")):   # 절대 경로 링크
+            z = zipfile.ZipFile(io.BytesIO(make_zip("", {bad_name: data}, root="platform-tools/",
+                                                    modes={bad_name: bad_mode})))
+            try:
+                u._extract_dir(z, "platform-tools/", os.path.join(d, "bad"))
+                raise AssertionError(f"위험한 ZIP 항목을 풀었음: {bad_name}")
+            except u.UpdateError:
+                pass
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        downloads = []
+        good_zip = make_zip("", adb_files, root="platform-tools/", modes=adb_modes)
+        real_urlopen = u.urllib.request.urlopen
+        real_is_mac = u.IS_MAC
+        try:
+            u.IS_MAC = True
+            u.urllib.request.urlopen = lambda req, timeout=None: (downloads.append(req.full_url), Resp(good_zip))[1]
+            d = fresh_dir()
+            assert real_ensure_adb(quiet) and os.access(u.adb_path(), os.X_OK), "adb 를 준비하지 못함"
+            assert real_ensure_adb(quiet) and len(downloads) == 1, "이미 있는 adb 를 다시 내려받음"
+            assert not os.path.exists(os.path.join(d, u.ADB_DIR + ".tmp")), "임시 폴더가 남음"
+
+            def offline_open(req, timeout=None):
+                raise OSError("offline")
+            u.urllib.request.urlopen = offline_open
+            d = fresh_dir()
+            assert not real_ensure_adb(quiet), "내려받기 실패인데 준비 완료로 봄"
+            assert not os.path.exists(u.adb_path()) and not os.path.exists(os.path.join(d, u.ADB_DIR + ".tmp"))
+            u.IS_MAC = False
+            assert real_ensure_adb(quiet), "Windows·Linux 에서는 adb 를 내려받지 않아야 함 (할 일 없음 = True)"
+        finally:
+            u.urllib.request.urlopen = real_urlopen
+            u.IS_MAC = real_is_mac
 finally:
     u.set_base(ORIG_BASE)
 print("ok")

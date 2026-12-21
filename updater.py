@@ -17,6 +17,8 @@ GitHub 저장소의 최신 커밋과 설치된 버전(.version 파일)을 비교
 - 필요한 부품(pip) 준비가 끝나면 .deps_ok 에 기록한다. 기록이 없거나 requirements.txt 가 바뀌었으면
   다음 실행에서 다시 설치한다 (설치가 한 번 실패해도 같은 버전으로 다시 시작하면 이어서 시도).
 - 같은 폴더에서 두 개가 동시에 실행되지 않게 .run.lock 을 잠근다 (run.py / guide_auto.py / 설치·업데이트 공통).
+- macOS: 실행 파일 권한(run_guide.command 등)을 ZIP 에서 그대로 살리고, adb(Android platform-tools)가 없으면
+  .platform-tools 폴더에 내려받는다. Python 은 install.sh 가 .python 폴더에 설치한다 (둘 다 업데이트가 건드리지 않음).
 """
 import hashlib
 import io
@@ -26,6 +28,7 @@ import posixpath
 import py_compile
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,10 +42,14 @@ UA = {"User-Agent": "windrunner-guide-auto-updater"}
 REQUIRED_FILES = ("guide_auto.py", "run.py", "updater.py", "requirements.txt")
 IMPORT_CHECK = "import cv2, numpy"
 LOCK_ENV = "WINDRUNNER_LOCK_HELD"    # run.py 가 잠금을 잡고 자식(guide_auto.py)을 띄울 때 설정
+IS_MAC = sys.platform == "darwin"
+LAUNCHER = "run_guide.command" if IS_MAC else "run_guide.bat"     # 사용자가 더블클릭하는 실행 파일
+ADB_ZIP_URL = "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip"   # macOS 용 adb
+ADB_DIR = ".platform-tools"
 
 KEEP = {"logs", "user_settings.py", "mode.txt", ".version", "__pycache__", ".git",
         ".update_incomplete", ".update_stage", ".update_backup", ".manifest", ".deps_ok",
-        ".run.lock"}   # 덮어쓰거나 지우지 않을 것 (소문자로 비교)
+        ".run.lock", ".python", ADB_DIR, ADB_DIR + ".tmp"}   # 덮어쓰거나 지우지 않을 것 (소문자로 비교)
 
 
 def set_base(path):
@@ -208,9 +215,11 @@ def _deps_key():
 
 
 def _pip_install():
-    """True = 성공. 이미 맞는 버전이 설치돼 있으면 pip 는 인터넷 없이도 성공한다"""
+    """True = 성공. 이미 맞는 버전이 설치돼 있으면 pip 는 인터넷 없이도 성공한다.
+    --only-binary: 이 컴퓨터용 완성본(wheel)만 받는다. 최신 opencv-python 이 새 macOS 용 wheel 만 있을 때
+    소스에서 직접 빌드(오래 걸리고 실패)하지 않고, 이 컴퓨터에서 쓸 수 있는 이전 버전을 받게 한다."""
     r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                        "-r", os.path.join(BASE, "requirements.txt")])
+                        "--only-binary=:all:", "-r", os.path.join(BASE, "requirements.txt")])
     return r.returncode == 0
 
 
@@ -247,6 +256,73 @@ def ensure_deps(log=_say, tries=2, wait=5):
             log(f"[부품] {wait}초 후 부품 설치를 다시 시도합니다...")
             time.sleep(wait)
     return False
+
+
+# ----------------------------- adb (macOS) -----------------------------
+def adb_path():
+    """macOS 에서 이 프로그램이 내려받아 쓰는 adb 위치"""
+    return os.path.join(BASE, ADB_DIR, "adb")
+
+
+def _runs(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=15).returncode == 0
+    except Exception:
+        return False
+
+
+def _extract_dir(z, prefix, dest):
+    """ZIP 안의 prefix 폴더를 dest 에 풀기 (실행 권한·폴더 안을 가리키는 링크 유지, 밖으로 나가는 경로는 거부)"""
+    base = os.path.realpath(dest)
+    for info in z.infolist():
+        name = info.filename
+        if not name.startswith(prefix) or name.endswith("/"):
+            continue
+        parts = _safe_parts(name[len(prefix):], name)
+        out = os.path.join(dest, *parts)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        mode = info.external_attr >> 16
+        if stat.S_ISLNK(mode):
+            target = z.read(info).decode("utf-8")
+            resolved = os.path.realpath(os.path.join(os.path.dirname(out), target))
+            if os.path.isabs(target) or os.path.commonpath([resolved, base]) != base:
+                raise UpdateError(f"폴더 밖을 가리키는 링크: {name!r}")
+            os.symlink(target, out)
+            continue
+        with z.open(info) as src, open(out, "wb") as f:
+            shutil.copyfileobj(src, f)
+        if mode & 0o111:
+            os.chmod(out, 0o755)
+
+
+def ensure_adb(log=_say):
+    """macOS: adb(Android platform-tools)를 설치 폴더의 .platform-tools 에 준비. 그 밖의 OS 는 할 일 없음(True).
+    이미 있으면 바로 True. 내려받기·확인에 실패하면 False (기존 것은 그대로, 다음 실행 때 다시 시도)"""
+    if not IS_MAC:
+        return True
+    if _runs([adb_path(), "version"]):
+        return True
+    final = os.path.join(BASE, ADB_DIR)
+    tmp = final + ".tmp"
+    log("[부품] adb (Android platform-tools) 내려받는 중... (약 10MB)")
+    try:
+        shutil.rmtree(tmp, ignore_errors=True)
+        req = urllib.request.Request(ADB_ZIP_URL, headers=UA)
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            os.makedirs(tmp)
+            _extract_dir(z, "platform-tools/", tmp)
+        if not _runs([os.path.join(tmp, "adb"), "version"]):
+            raise UpdateError("내려받은 adb 가 실행되지 않음")
+        shutil.rmtree(final, ignore_errors=True)
+        os.replace(tmp, final)
+    except Exception as e:
+        log(f"[부품] adb 내려받기 실패 (인터넷 연결 확인, 다음 실행 때 다시 시도): {e}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return False
+    log("[부품] adb 준비 완료")
+    return True
 
 
 # ----------------------------- 파일 교체 -----------------------------
@@ -299,6 +375,8 @@ def _stage(data, stage):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with z.open(n) as src, open(dst, "wb") as out:
                 shutil.copyfileobj(src, out)
+            if os.name != "nt" and (z.getinfo(n).external_attr >> 16) & 0o111:
+                os.chmod(dst, 0o755)                  # 더블클릭 실행 파일(run_guide.command 등)의 실행 권한 유지
             rels.append(parts)
     names = {"/".join(p) for p in rels}
     for need in REQUIRED_FILES:
@@ -478,8 +556,10 @@ def install(target, zip_path, sha, log=_say):
         log(f"프로그램 파일 설치 완료 ({sha[:7]})")
         if not ensure_deps(log):
             log("부품(opencv-python, numpy) 설치 실패 - 인터넷 연결을 확인하세요. "
-                "run_guide.bat 을 실행하면 다시 시도합니다.")
+                f"{LAUNCHER} 을 실행하면 다시 시도합니다.")
             return 3
+        if not ensure_adb(log):                    # 실패해도 설치는 끝남 (실행할 때 다시 내려받기 시도)
+            log(f"adb 는 {LAUNCHER} 을 실행할 때 다시 내려받습니다.")
         return 0
     finally:
         release_lock()
@@ -510,4 +590,4 @@ if __name__ == "__main__":
         print(ALREADY_RUNNING_MSG)
         sys.exit(2)
     status = check_and_update()
-    sys.exit(0 if status != BROKEN and ensure_deps() else 1)
+    sys.exit(0 if status != BROKEN and ensure_deps() and ensure_adb() else 1)

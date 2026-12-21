@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]   # macos-latest = Apple Silicon (M1 계열)
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -35,3 +35,34 @@ jobs:
             echo "== $t"
             python "$t"
           done
+
+  # 맥 사용자가 하는 그대로: install.sh 로 설치 (전용 Python + 부품 + adb) → run_guide.command 로 실행
+  mac-install:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 맥 설치 스크립트 (이 커밋을 설치)
+        env:
+          WINDRUNNER_DIR: ${{ runner.temp }}/windrunner
+          WINDRUNNER_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          WINDRUNNER_NO_OPEN: "1"
+        run: bash install.sh
+      - name: 설치 결과 확인
+        run: |
+          set -e
+          D="$RUNNER_TEMP/windrunner"
+          uname -m && sw_vers -productVersion
+          "$D/.python/bin/python3" -c "import platform, sys, cv2, numpy; print(sys.version.split()[0], platform.machine(), 'opencv', cv2.__version__, 'numpy', numpy.__version__)"
+          "$D/.platform-tools/adb" version
+          test -x "$D/run_guide.command" && test -x "$D/bug_report.command"
+          cd "$D" && ./.python/bin/python3 -c "import guide_auto as g; assert g.IS_MAC; print('봇이 찾은 adb:', g.find_adb())"
+      - name: 다시 설치 (업데이트와 같은 절차, 받은 Python·adb 는 그대로)
+        env:
+          WINDRUNNER_DIR: ${{ runner.temp }}/windrunner
+          WINDRUNNER_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          WINDRUNNER_NO_OPEN: "1"
+        run: bash install.sh
+      - name: 실제 실행 점검 (가짜 adb + run_guide.command 45초)
+        run: |
+          D="$RUNNER_TEMP/windrunner"
+          "$D/.python/bin/python3" .github/mac-smoke/smoke.py "$RUNNER_TEMP/smoke" "$D"

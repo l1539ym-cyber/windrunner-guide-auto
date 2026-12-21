@@ -1,10 +1,11 @@
 """버그 제보용 파일 묶기
 
-실행하면 바탕화면에 windrunner_bug_report_날짜_시간.zip 을 만든다. 들어가는 것:
+실행하면 바탕화면에 windrunner_bug_report_날짜_시간.zip 을 만든다 (바탕화면에 쓸 수 없으면 windrunner 폴더). 들어가는 것:
   - logs/ 의 최근 3일치 로그 (guide_*.log)
   - logs/ 의 오류 화면 캡처 최근 20장 중 고른 것 (*.png, 목록을 보여 주고 물어봄)
-  - 지금 게임 화면 캡처 1장 (MuMu 가 켜져 있고, 넣겠다고 한 경우)
-  - 환경 정보 (Windows/Python/OpenCV 버전, ADB 기기, 화면 해상도, 설정값. 사용자 폴더 경로는 %USERPROFILE% 로 가림)
+  - 지금 게임 화면 캡처 1장 (MuMu / BlueStacks 가 켜져 있고, 넣겠다고 한 경우)
+  - 환경 정보 (OS/Python/OpenCV 버전, ADB 기기, 화면 해상도·밀도, 설정값. 사용자 폴더 경로는 가림:
+    Windows %USERPROFILE%, macOS ~)
   - 상황설명.txt (제보할 때 적을 내용 양식)
 
 주의: 로그·캡처에는 게임 닉네임이 보일 수 있다. 공개 게시판(GitHub Issues)에 올릴 때는 확인 후 올릴 것.
@@ -20,6 +21,7 @@ import zipfile
 BASE = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(BASE, "logs")
 MAX_SHOTS = 20
+HOME_MASK = "%USERPROFILE%" if os.name == "nt" else "~"
 try:
     sys.stdout.reconfigure(encoding="utf-8")
 except Exception:
@@ -56,14 +58,14 @@ def desktop():
 
 
 def redact(text):
-    """공개 게시판용: 사용자 폴더 경로(계정 이름 포함)를 %USERPROFILE% 로 가림"""
+    """공개 게시판용: 사용자 폴더 경로(계정 이름 포함)를 %USERPROFILE% (macOS 는 ~) 로 가림"""
     home = os.path.expanduser("~")
     if home and len(home) > 3:
         for h in {home, home.replace("\\", "/")}:
             i = text.lower().find(h.lower())
             while i >= 0:
-                text = text[:i] + "%USERPROFILE%" + text[i + len(h):]
-                i = text.lower().find(h.lower(), i + len("%USERPROFILE%"))
+                text = text[:i] + HOME_MASK + text[i + len(h):]
+                i = text.lower().find(h.lower(), i + len(HOME_MASK))
     return text
 
 
@@ -120,10 +122,12 @@ def env_info():
             ver = f.read().strip()[:7]
     except OSError:
         ver = "개발용 폴더(.git)" if os.path.isdir(os.path.join(BASE, ".git")) else "알 수 없음"
+    os_name = (f"macOS {platform.mac_ver()[0]} ({platform.machine()})" if sys.platform == "darwin"
+               else platform.platform())
     lines = [f"생성 시각: {dt.datetime.now():%Y-%m-%d %H:%M:%S}",
              f"프로그램 버전: {ver}",
-             f"Windows: {platform.platform()}",
-             f"Python: {sys.version.split()[0]}"]
+             f"OS: {os_name}",
+             f"Python: {sys.version.split()[0]} ({sys.executable})"]
     try:
         import cv2, numpy
         lines += [f"OpenCV: {cv2.__version__}", f"numpy: {numpy.__version__}"]
@@ -134,7 +138,8 @@ def env_info():
 
 def main():
     now = dt.datetime.now()
-    out = os.path.join(desktop(), f"windrunner_bug_report_{now:%Y%m%d_%H%M}.zip")
+    name = f"windrunner_bug_report_{now:%Y%m%d_%H%M}.zip"
+    out = os.path.join(desktop(), name)
     info = env_info()
     shot_png = None
 
@@ -144,10 +149,11 @@ def main():
         import guide_auto as ga
         ga.init_adb()
         info += [f"ADB: {ga.ADB}", f"기기: {ga.DEV}"]
-        try:
-            info.append("화면: " + ga.adb("shell", "wm", "size", retry=True).decode().strip())
-        except Exception:
-            pass
+        for what, args in (("화면", ("wm", "size")), ("화면 밀도", ("wm", "density"))):
+            try:
+                info.append(f"{what}: " + ga.adb("shell", *args, retry=True).decode().strip())
+            except Exception:
+                pass
         img = ga.screencap(check_size=False)
         import cv2
         shot_png = cv2.imencode(".png", img)[1].tobytes()
@@ -166,7 +172,17 @@ def main():
     logs = sorted(glob.glob(os.path.join(LOG_DIR, "guide_*.log")))[-3:]
     pngs = sorted(glob.glob(os.path.join(LOG_DIR, "*.png")), key=_mtime)[-MAX_SHOTS:]
     pngs, with_current = choose_shots(pngs, bool(shot_png))
-    n_logs, n_shots, skipped = write_zip(out, info, logs, pngs, shot_png if with_current else None, now)
+    current = shot_png if with_current else None
+    try:
+        n_logs, n_shots, skipped = write_zip(out, info, logs, pngs, current, now)
+    except OSError as e:               # 바탕화면에 쓸 수 없음 (macOS 에서 터미널의 바탕화면 접근을 거부한 경우 등)
+        print(f"\n바탕화면에 만들지 못해 windrunner 폴더에 만듭니다 ({e})")
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        out = os.path.join(BASE, name)
+        n_logs, n_shots, skipped = write_zip(out, info, logs, pngs, current, now)
 
     print()
     print("버그 제보 파일을 만들었습니다:")
@@ -179,8 +195,11 @@ def main():
     print("  - 이메일: windrunner-bug.harmonics426@slmail.me  (제목에 [윈드러너 오류])")
     print("  - GitHub: https://github.com/l1539ym-cyber/windrunner-guide-auto/issues/new?template=bug_report.md")
     print("※ 캡처에 게임 닉네임이 보일 수 있습니다. 공개 게시판에 올릴 때는 확인해 주세요.")
-    try:
-        subprocess.Popen(["explorer", "/select,", out])
+    try:                               # 파일이 있는 폴더를 열고 그 파일을 선택해 보여 줌
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", out])
+        elif os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", out])
     except Exception:
         pass
 

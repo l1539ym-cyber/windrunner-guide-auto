@@ -117,7 +117,7 @@ for dry, want in ((True, 0), (False, 1)):
     bot.dry = dry
     restarts = []
     g.restart_adb_server = lambda: restarts.append(1)
-    g.mumu_minimized = lambda: False
+    g.emulator_running = lambda: True
     for _ in range(g.ADB_BACKOFF_AFTER - 1):
         bot.on_adb_fail(g.AdbError("test"))
     assert len(restarts) == want, (dry, restarts)

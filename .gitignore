@@ -32,3 +32,9 @@ templates/repeat_label.png
 .deps_ok
 .run.lock
 mode.txt.tmp
+
+# macOS: 설치 스크립트가 넣는 전용 Python / 자동으로 받는 adb
+.python/
+.platform-tools/
+.platform-tools.tmp/
+.DS_Store
