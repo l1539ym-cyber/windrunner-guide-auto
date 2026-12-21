@@ -1,0 +1,50 @@
+name: 맥 (Apple Silicon) 점검
+
+on:
+  push:
+    branches: [claude/mac-arm64-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]     # 3.9 = 맥 기본 python3 (Xcode 도구) 버전
+    runs-on: macos-latest           # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: 기기 정보
+        run: |
+          uname -m
+          sw_vers
+          python -c "import platform, sys; print(sys.version); print(platform.machine())"
+      - name: 부품 설치 (requirements.txt 그대로)
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -c "import cv2, numpy; print('opencv', cv2.__version__, 'numpy', numpy.__version__)"
+          python -m pip show opencv-python | head -3
+      - name: 문법 검사
+        run: python -m compileall -q .
+      - name: 자가 점검 (기존 test_*.py)
+        run: |
+          set -e
+          for t in test_*.py; do
+            echo "== $t"
+            python "$t"
+          done
+      - name: 실제 실행 점검 (가짜 adb + run.py 45초)
+        run: python .github/mac-smoke/smoke.py "$RUNNER_TEMP/smoke"
+      - name: 진짜 adb (Homebrew) 를 봇이 찾는지
+        run: |
+          brew install --cask android-platform-tools
+          which adb
+          file "$(readlink -f "$(which adb)")"
+          adb version
+          python -c "import guide_auto as g; print('봇이 찾은 adb:', g.find_adb())"
