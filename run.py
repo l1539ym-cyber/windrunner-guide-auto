@@ -1,4 +1,4 @@
-"""실행 관리자 (run_guide.bat 이 부르는 프로그램)
+"""실행 관리자 (Windows: run_guide.bat / macOS: run_guide.command 가 부르는 프로그램)
 
   0) 같은 폴더에서 이미 실행 중이면 시작하지 않음 (.run.lock, 업데이트부터 자식 종료까지 잠금 유지)
   1) 시작할 때 새 버전이 있으면 자동 업데이트 (user_settings.py 의 AUTO_UPDATE=False 또는 --dry-run 이면 확인만)
@@ -7,8 +7,8 @@
   3) guide_auto.py 실행
   4) guide_auto.py 가
        - 종료 코드 3 (실행 중 새 버전 발견) → 업데이트 후 바로 다시 실행
-       - 종료 코드 4 (adb.exe 없음 등)    → 1분 후 다시 실행
-       - 오류로 종료 (MuMu 꺼짐 등)       → 10초 후 다시 실행
+       - 종료 코드 4 (adb 없음 등)        → 1분 후 다시 실행
+       - 오류로 종료 (에뮬레이터 꺼짐 등) → 10초 후 다시 실행
      오류로 다시 시작할 때도 10분에 한 번은 새 버전을 확인 (오류를 고친 업데이트를 받을 수 있게)
        - 정상 종료 (Ctrl+C)              → 끝
 """
@@ -24,8 +24,12 @@ EXIT_UPDATE = 3
 EXIT_CONFIG = 4
 ERROR_UPDATE_CHECK_SEC = 600
 SCRIPT = os.environ.get("WINDRUNNER_SCRIPT", "guide_auto.py")   # 테스트용으로 바꿀 수 있음
-INSTALL_HINT = ("README 2단계의 설치 명령(PowerShell 한 줄)을 다시 붙여넣으면 최신 버전으로 다시 설치됩니다. "
-                "(logs/, user_settings.py 는 유지)")
+if updater.IS_MAC:
+    INSTALL_HINT = ("README 의 맥 설치 명령(터미널 한 줄)을 다시 붙여넣으면 최신 버전으로 다시 설치됩니다. "
+                    "(logs/, user_settings.py 는 유지)")
+else:
+    INSTALL_HINT = ("README 2단계의 설치 명령(PowerShell 한 줄)을 다시 붙여넣으면 최신 버전으로 다시 설치됩니다. "
+                    "(logs/, user_settings.py 는 유지)")
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -47,9 +51,10 @@ def update(dry):
         return False
     if not updater.ensure_deps(_say):
         print("\n[부품] 실행에 필요한 부품을 준비하지 못해 실행하지 않습니다. 인터넷 연결을 확인하고 "
-              "run_guide.bat 을 다시 실행하세요. (다시 실행하면 설치를 이어서 시도합니다)\n  계속 안 되면 "
+              f"{updater.LAUNCHER} 을 다시 실행하세요. (다시 실행하면 설치를 이어서 시도합니다)\n  계속 안 되면 "
               + INSTALL_HINT, flush=True)
         return False
+    updater.ensure_adb(_say)     # macOS: adb 준비 (실패해도 실행: guide_auto.py 가 다른 adb 를 찾거나 다시 받음)
     return True
 
 

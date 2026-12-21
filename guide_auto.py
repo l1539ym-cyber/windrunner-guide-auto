@@ -2,7 +2,7 @@
 
 5초마다 화면을 캡처해서 상태를 인식하고 아래 조건대로 행동한다.
 
-  if   MuMu 창 최소화                  → 일시정지 (복원되면 재개)
+  if   MuMu 창 최소화 (Windows)        → 일시정지 (복원되면 재개)
   elif 패배 화면 ('Defeat' + 재도전)   → '재도전' 탭 (기본: 횟수 제한 없음)
   elif 기본 화면 (채팅 아이콘 + 상단·좌우 UI 가 보이는 전투 화면)
        if   [반복] 패널               → 패널 탭 (모험 코인 즉시 수령, 뽑기 안 함)
@@ -17,7 +17,8 @@
        python guide_auto.py --dry-run (판정만 출력, 탭하지 않음)
 
 필요: Python 3.10+, opencv-python, numpy  (pip install -r requirements.txt)
-      MuMu Player 실행 중, 게임 화면 세로 900x1600
+      Windows: MuMu Player 실행 중 / macOS: BlueStacks Air 실행 중 (설정 → 고급 → ADB 켜기)
+      게임 화면 세로 900x1600
 """
 import argparse
 import ctypes
@@ -33,20 +34,33 @@ from ctypes import wintypes
 import cv2
 import numpy as np
 
+IS_MAC = sys.platform == "darwin"   # macOS 는 BlueStacks Air, 그 밖(Windows)은 MuMu Player 기준
+
 # ============================== 설정 ==============================
-ADB_PATH = ""                 # adb.exe 전체 경로를 직접 지정 (비우면 아래 후보 + 자동 탐색)
-ADB_CANDIDATES = [
-    r"C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
-    r"C:\Program Files\Netease\MuMuPlayer\nx_device\15.0\shell\adb.exe",
-    r"C:\Program Files\Netease\MuMuPlayer-12.0\nx_main\adb.exe",
-    r"C:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe",
-    r"C:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe",
-    r"C:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
-    "adb",
-]
-SERIAL = ""                  # 비워두면 시작할 때 게임 실행 중인 기기 자동 선택 (예: "emulator-5556")
+ADB_PATH = ""                 # adb 전체 경로를 직접 지정 (비우면 아래 후보 + 자동 탐색)
+if IS_MAC:
+    ADB_CANDIDATES = [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), ".platform-tools", "adb"),  # 설치·실행 때 자동으로 받음
+        "/opt/homebrew/bin/adb",                                    # Homebrew (Apple Silicon)
+        "/usr/local/bin/adb",                                       # Homebrew (Intel)
+        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),   # Android Studio
+        "adb",
+    ]
+    ADB_PORTS = (5555, 5565, 5575, 5585)   # BlueStacks ADB 포트 (첫 번째 창 5555, 창을 더 띄우면 10씩 증가)
+else:
+    ADB_CANDIDATES = [
+        r"C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
+        r"C:\Program Files\Netease\MuMuPlayer\nx_device\15.0\shell\adb.exe",
+        r"C:\Program Files\Netease\MuMuPlayer-12.0\nx_main\adb.exe",
+        r"C:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe",
+        r"C:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe",
+        r"C:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
+        "adb",
+    ]
+    ADB_PORTS = (16384, 7555, 5555)        # MuMu 기본 포트
+SERIAL = ""                  # 비워두면 시작할 때 게임 실행 중인 기기 자동 선택 (예: "emulator-5556", "127.0.0.1:5555")
                              # 한 번 고른 기기는 실행 중에 절대 바꾸지 않음 (연결이 끊기면 같은 기기를 기다림)
-MUMU_WINDOW_TITLE = ""       # MuMu 를 여러 개 띄울 때: 대상 MuMu 창 제목에 들어 있는 글자 (최소화 감지용)
+MUMU_WINDOW_TITLE = ""       # (Windows) MuMu 를 여러 개 띄울 때: 대상 MuMu 창 제목에 들어 있는 글자 (최소화 감지용)
 GAME_PACKAGE = "net.lightcon.windidle"
 
 INTERVAL_SEC = 5             # 화면 인식 주기
@@ -63,7 +77,7 @@ RETRY_WINDOW_SEC = 600
 
 # ---- 자동 복구 (오류가 나면 스스로 해결) ----
 ADB_RESTART_AFTER = 3        # ADB 연속 실패 n회 → ADB 서버 재시작
-ADB_BACKOFF_AFTER = 6        # ADB 연속 실패 n회 이상 → 천천히 재시도 (MuMu 꺼짐 등)
+ADB_BACKOFF_AFTER = 6        # ADB 연속 실패 n회 이상 → 천천히 재시도 (에뮬레이터 꺼짐 등)
 ADB_BACKOFF_SEC = 30
 GAME_CHECK_EVERY = 6         # n주기(약 30초)마다 게임이 화면 맨 앞에 있는지 확인
 AUTO_RELAUNCH_GAME = True    # 게임이 꺼졌거나 다른 앱이 앞에 있으면 게임 다시 실행
@@ -74,7 +88,7 @@ ERROR_RESET_AFTER = 3        # 알 수 없는 오류 n회 연속 → 내부 상�
 FRAME_MAX_AGE_SEC = 4.0      # 화면을 읽은 뒤 이 시간이 지났으면 그 화면 기준으로 누르지 않음 (다음 주기에 새로 캡처)
 
 KEY_ESC = 111                # Android KEYCODE_ESCAPE (소환 화면 닫기)
-MUMU_EXE_NAMES = {"mumunxdevice.exe", "mumuplayer.exe", "nemuplayer.exe"}  # MuMu 화면 창 프로세스
+MUMU_EXE_NAMES = {"mumunxdevice.exe", "mumuplayer.exe", "nemuplayer.exe"}  # (Windows) MuMu 화면 창 프로세스
 RESUME_SETTLE_SEC = 3        # 최소화 해제 후 화면이 정상 갱신될 때까지 대기
 
 # ---- 판정 기준값 (괄호: 실측 점수 범위) ----
@@ -224,6 +238,16 @@ CLEAR_STATES = {"GUIDE_CLEAR": "GUIDE_PROGRESS", "DAILY_CLEAR": "DAILY_PROGRESS"
 ACT_STATES = ("DEFEAT", "HOTDEAL", "REPEAT", "GUIDE_CLEAR", "DAILY_CLEAR", "GUIDE_SUMMON")   # 누르는 상태
 BREAK_STATES = ("GUIDE_PROGRESS", "DAILY_PROGRESS", "BASE_NO_PANEL")      # 클리어 모드에서 돌파를 누르는 상태
 
+# 에뮬레이터별 안내 문구
+if IS_MAC:
+    EMULATOR = "BlueStacks"
+    RESOLUTION_HELP = "BlueStacks 설정(톱니바퀴) → 디스플레이 → 해상도에서 세로(Portrait) 900 x 1600 을 고르고 저장하세요."
+    ADB_HELP = "BlueStacks 설정(톱니바퀴) → 고급 → Android Debug Bridge(ADB) 를 켜고 저장했는지 확인하세요."
+else:
+    EMULATOR = "MuMu"
+    RESOLUTION_HELP = "MuMu 오른쪽 위 ⋮ → 디바이스 설정 → 화면 → 해상도 설정에서 900 x 1600 으로 바꾸세요."
+    ADB_HELP = ""
+
 
 # ----------------------------- ADB -----------------------------
 def fatal(msg):
@@ -238,6 +262,16 @@ def _adb_works(c):
         return True
     except Exception:
         return False
+
+
+def _bluestacks_adbs():
+    """(macOS) BlueStacks 앱 안에 들어 있는 adb. 기본 후보가 모두 없을 때만 쓴다"""
+    out = []
+    for app in (glob.glob("/Applications/BlueStacks*.app")
+                + glob.glob(os.path.join(os.path.expanduser("~"), "Applications", "BlueStacks*.app"))):
+        for pat in ("adb", "hd-adb", "*/adb", "*/hd-adb", "*/*/adb", "*/*/hd-adb"):
+            out += sorted(glob.glob(os.path.join(glob.escape(app), "Contents", pat)))
+    return out
 
 
 def _drives():
@@ -308,6 +342,17 @@ def _adb_in(d):
             yield from sorted(glob.glob(os.path.join(glob.escape(up), pat)))
 
 
+def _auto_adbs():
+    """기본 후보에 없을 때 에뮬레이터 설치 위치에서 adb 찾기"""
+    if IS_MAC:
+        yield from _bluestacks_adbs()
+        return
+    # MuMu 설치 위치를 자동으로 찾음 (실행 중인 MuMu → 설치 정보 → 폴더 이름)
+    for finder in (_running_mumu_dirs, _registry_mumu_dirs, _folder_mumu_dirs):
+        for d in finder():
+            yield from _adb_in(d)
+
+
 def find_adb():
     tried = []
     for c in ([ADB_PATH] if ADB_PATH else []) + list(ADB_CANDIDATES):
@@ -315,15 +360,19 @@ def find_adb():
             tried.append(c)
             if _adb_works(c):
                 return c
-    # 기본 경로에 없으면 MuMu 설치 위치를 자동으로 찾음 (실행 중인 MuMu → 설치 정보 → 폴더 이름)
-    for finder in (_running_mumu_dirs, _registry_mumu_dirs, _folder_mumu_dirs):
-        for d in finder():
-            for c in _adb_in(d):
-                if c not in tried:
-                    tried.append(c)
-                    if _adb_works(c):
-                        print(f"[자동탐색] adb.exe 를 찾았습니다: {c}", flush=True)
-                        return c
+    for c in _auto_adbs():
+        if c not in tried:
+            tried.append(c)
+            if _adb_works(c):
+                print(f"[자동탐색] adb 를 찾았습니다: {c}", flush=True)
+                return c
+    if IS_MAC:
+        if updater.ensure_adb() and _adb_works(updater.adb_path()):   # 설치 때 못 받았으면 지금 받음
+            return updater.adb_path()
+        fatal("adb 를 찾을 수 없습니다. (Android platform-tools 를 내려받지 못함)\n"
+              "  1) 인터넷 연결을 확인하세요. 1분마다 자동으로 다시 내려받기를 시도합니다.\n"
+              "  2) Homebrew 를 쓴다면 터미널에서 brew install --cask android-platform-tools 로 설치해도 됩니다.\n"
+              "  3) 이미 adb 가 있다면 그 위치를 user_settings.py 에 적으세요.  예) ADB_PATH = \"/opt/homebrew/bin/adb\"")
     fatal("adb.exe 를 찾을 수 없습니다. (MuMu Player 설치 위치를 자동으로 찾지 못함)\n"
           "  1) MuMu Player 를 켠 상태로 두면 자동으로 다시 찾습니다. (1분마다 다시 시도)\n"
           "  2) 그래도 안 되면 MuMu 설치 폴더 안의 adb.exe 위치를 user_settings.py 에 적으세요.\n"
@@ -335,12 +384,12 @@ def _list_devices():
     return [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
 
 
-def _is_mumu_serial(d):
+def _is_emulator_serial(d):
     return d.startswith("emulator-") or d.startswith("127.0.0.1:") or d.startswith("localhost:")
 
 
 def _boot_id(d):
-    """기기 부팅마다 바뀌는 고유값. 같은 MuMu 가 emulator-5554 와 127.0.0.1:포트 로 여러 번 잡혀도 같음.
+    """기기 부팅마다 바뀌는 고유값. 같은 에뮬레이터가 emulator-5554 와 127.0.0.1:포트 로 여러 번 잡혀도 같음.
     읽지 못하면 시리얼 그대로 (= 다른 기기로 취급, 안전한 쪽)"""
     try:
         out = subprocess.run([ADB, "-s", d, "shell", "cat /proc/sys/kernel/random/boot_id"],
@@ -351,7 +400,7 @@ def _boot_id(d):
 
 
 def _connect_default_ports():
-    for port in (16384, 7555, 5555):        # MuMu 기본 포트 시도 (실패해도 무관)
+    for port in ADB_PORTS:                  # 에뮬레이터 기본 포트 시도 (실패해도 무관)
         try:
             subprocess.run([ADB, "connect", f"127.0.0.1:{port}"], capture_output=True, timeout=5)
         except subprocess.SubprocessError:
@@ -377,7 +426,7 @@ def pick_serial():
     _connect_default_ports()
     devs = _list_devices()
     if not devs:
-        raise SystemExit("연결된 안드로이드 기기가 없습니다. MuMu Player 를 실행하세요.")
+        raise SystemExit(f"연결된 안드로이드 기기가 없습니다. {EMULATOR} 를 실행하세요. {ADB_HELP}".rstrip())
     # emulator-NNNN (로컬 연결)이 127.0.0.1:포트 (네트워크 연결)보다 잘 끊기지 않으므로 우선
     devs.sort(key=lambda d: 0 if d.startswith("emulator-") else 1)
     uniq = {}                                # 같은 기기의 여러 연결은 하나로 (emulator- 가 앞이라 그쪽이 남음)
@@ -390,18 +439,18 @@ def pick_serial():
     if len(in_game) > 1:
         fatal("게임이 화면에 떠 있는 기기가 여러 대입니다: " + ", ".join(in_game) + "\n"
               "  엉뚱한 기기를 조작하지 않도록 멈춥니다 (1분마다 다시 확인).\n"
-              "  user_settings.py 에 SERIAL = \"기기이름\" 을 적어 대상 기기를 지정하세요. "
-              "(MuMu 창이 여러 개면 MUMU_WINDOW_TITLE 도 함께 지정)")
-    mumu = [d for d in devs if _is_mumu_serial(d)]
-    if len(devs) == 1 or len(mumu) == 1:     # 후보가 하나뿐일 때만 (게임은 나중에 자동 실행됨)
-        return devs[0] if len(devs) == 1 else mumu[0]
+              "  user_settings.py 에 SERIAL = \"기기이름\" 을 적어 대상 기기를 지정하세요."
+              + ("" if IS_MAC else " (MuMu 창이 여러 개면 MUMU_WINDOW_TITLE 도 함께 지정)"))
+    emus = [d for d in devs if _is_emulator_serial(d)]
+    if len(devs) == 1 or len(emus) == 1:     # 후보가 하나뿐일 때만 (게임은 나중에 자동 실행됨)
+        return devs[0] if len(devs) == 1 else emus[0]
     fatal("게임이 실행 중인 기기를 찾지 못했고, 연결된 기기가 여러 대입니다: " + ", ".join(devs) + "\n"
           "  엉뚱한 기기를 조작하지 않도록 멈춥니다 (1분마다 다시 확인). 게임을 켜 두거나,\n"
           "  user_settings.py 에 SERIAL = \"기기이름\" 을 적어 대상 기기를 지정하세요.")
 
 
 class AdbError(RuntimeError):
-    """MuMu 와 ADB 통신이 안 됨"""
+    """에뮬레이터(MuMu / BlueStacks)와 ADB 통신이 안 됨"""
 
 
 ADB = DEV = None
@@ -907,8 +956,10 @@ def read_screen(s):
     return "OTHER", {}
 
 
-# ------------------------- MuMu 창 최소화 감지 -------------------------
-# Windows 에서만 동작. 그 밖의 OS(자가 점검·CI)에서는 창을 찾지 못한 것(None)으로 처리한다.
+# ------------------------- 에뮬레이터 창 상태 -------------------------
+# MuMu 창 최소화 감지는 Windows 에서만 동작. macOS(BlueStacks)는 최소화를 감지하지 않고 실행 여부만 본다
+# (최소화와 다른 데스크톱(Space)으로 옮긴 창을 권한 없이 구별할 수 없어서. README: BlueStacks 창은 최소화하지 말 것).
+# 그 밖의 OS(자가 점검·CI)에서는 창을 찾지 못한 것(None)으로 처리한다.
 if os.name == "nt":
     _user32 = ctypes.windll.user32
     _kernel32 = ctypes.windll.kernel32
@@ -969,6 +1020,29 @@ def mumu_minimized():
     if not wins:
         return None
     return any(_user32.IsIconic(h) for h in wins)
+
+
+def bluestacks_running():
+    """(macOS) BlueStacks 앱이 켜져 있으면 True, 꺼져 있으면 False, 확인할 수 없으면 None"""
+    try:
+        r = subprocess.run(["pgrep", "-i", "-f", r"/BlueStacks[^/]*\.app/"], capture_output=True, timeout=5)
+    except Exception:
+        return None
+    return {0: True, 1: False}.get(r.returncode)
+
+
+def emulator_minimized():
+    """True=최소화됨(일시정지), False=화면에 있음 또는 감지 안 함(macOS), None=창을 못 찾음"""
+    if IS_MAC:
+        return False
+    return mumu_minimized()
+
+
+def emulator_running():
+    """ADB 가 계속 안 될 때 안내용: 에뮬레이터가 켜져 있으면 True, 꺼져 있으면 False, 모르면 None"""
+    if IS_MAC:
+        return bluestacks_running()
+    return mumu_minimized() is not None
 
 
 # ------------------------------ 로그 ------------------------------
@@ -1070,15 +1144,105 @@ def save_mode(m):
         pass
 
 
-def read_mode_key():
-    """검은 창에서 누른 키 → 'clear' / 'idle' / None (Windows 콘솔에서만)"""
+class TerminalKeys:
+    """macOS·Linux 터미널에서 Enter 없이 누른 키를 바로 읽는다 (cbreak: 입력한 글자는 화면에 찍히지 않음).
+    Ctrl+C 는 그대로 동작하고, 프로그램이 끝나면 터미널 설정을 원래대로 되돌린다.
+    뒤에서 실행 중(python run.py & 등)이면 터미널을 건드리지 않는다 (건드리면 운영체제가 프로그램을 멈춤)."""
+
+    def __init__(self):
+        self.fd = None
+        self.saved = None
+        self.pending = b""
+
+    def enable(self, fd=None):
+        """키 입력 받기 시작. 터미널이 아니면(자동 실행·파이프) 아무것도 하지 않고 False"""
+        if self.fd is not None:
+            return True
+        try:
+            import atexit
+            import termios
+            import tty
+            fd = sys.stdin.fileno() if fd is None else fd
+            if not os.isatty(fd) or not self._foreground(fd):
+                return False
+            self.saved = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+        except Exception:
+            return False
+        self.fd = fd
+        atexit.register(self.restore)
+        return True
+
+    @staticmethod
+    def _foreground(fd):
+        try:
+            return os.tcgetpgrp(fd) == os.getpgrp()
+        except OSError:
+            return False
+
+    def restore(self):
+        if self.fd is None:
+            return
+        try:
+            import termios
+            if self._foreground(self.fd):
+                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+        except Exception:
+            pass
+        self.fd = None
+
+    def read(self):
+        """지금까지 누른 글자들 (없으면 "")"""
+        if self.fd is None or not self._foreground(self.fd):
+            return ""
+        import select
+        data = self.pending
+        try:
+            while select.select([self.fd], [], [], 0)[0]:
+                chunk = os.read(self.fd, 1024)
+                if not chunk:
+                    break
+                data += chunk
+        except OSError:
+            pass
+        # 한글(ㅊ, ㅑ)은 여러 바이트: 끝에 잘린 글자는 다음에 이어서 읽음
+        for cut in range(len(data), max(len(data) - 4, -1), -1):
+            try:
+                text = data[:cut].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            self.pending = data[cut:]
+            return text
+        self.pending = b""
+        return data.decode("utf-8", "ignore")
+
+
+_term_keys = TerminalKeys()
+
+
+def enable_mode_keys():
+    """실행 창에서 C / I 키를 받을 준비 (Windows 콘솔은 따로 준비할 것 없음)"""
+    if os.name != "nt":
+        _term_keys.enable()
+
+
+def _pressed_keys():
+    if os.name != "nt":
+        return _term_keys.read()
     try:
         import msvcrt
     except ImportError:
-        return None
-    m = None
+        return ""
+    out = ""
     while msvcrt.kbhit():
-        ch = msvcrt.getwch().lower()
+        out += msvcrt.getwch()
+    return out
+
+
+def read_mode_key():
+    """실행 창(Windows 검은 창 / macOS 터미널)에서 누른 키 → 'clear' / 'idle' / None"""
+    m = None
+    for ch in _pressed_keys().lower():
         if ch in ("c", "ㅊ"):
             m = "clear"
         elif ch in ("i", "ㅑ"):
@@ -1131,14 +1295,14 @@ class Bot:
             key(KEY_ESC)
 
     def look(self):
-        """화면 캡처. MuMu 창이 최소화돼 있으면 복원될 때까지 일시정지 후 캡처."""
-        m = mumu_minimized()
+        """화면 캡처. (Windows) MuMu 창이 최소화돼 있으면 복원될 때까지 일시정지 후 캡처."""
+        m = emulator_minimized()
         if m is None and not self.window_warned:
             log("  ! MuMu 창을 찾지 못함 - 최소화 감지 없이 진행 (MUMU_EXE_NAMES 확인)")
             self.window_warned = True
         if m:
             log("⏸ MuMu 창 최소화 감지 - 일시정지 (창을 복원하면 자동 재개)")
-            while mumu_minimized():
+            while emulator_minimized():
                 time.sleep(1)
             log(f"▶ MuMu 창 복원 - {RESUME_SETTLE_SEC}초 후 재개")
             time.sleep(RESUME_SETTLE_SEC)
@@ -1360,7 +1524,7 @@ class Bot:
         self.err_fail = 0
 
     def on_adb_fail(self, e):
-        """ADB 오류: 재연결 → ADB 서버 재시작 → MuMu 상태 확인 + 천천히 재시도"""
+        """ADB 오류: 재연결 → ADB 서버 재시작 → 에뮬레이터 상태 확인 + 천천히 재시도"""
         self.adb_fail += 1
         log(f"ADB 오류 {self.adb_fail}회 연속: {e}")
         if self.adb_fail == ADB_RESTART_AFTER:
@@ -1373,7 +1537,12 @@ class Bot:
                 except Exception as e2:
                     log(f"  ADB 서버 재시작 실패: {e2}")
         if self.adb_fail >= ADB_BACKOFF_AFTER:
-            if mumu_minimized() is None:
+            running = emulator_running()
+            if IS_MAC and running is False:
+                log(f"  ! BlueStacks 가 꺼져 있음 - BlueStacks 를 켜 주세요. {ADB_BACKOFF_SEC}초마다 다시 확인")
+            elif IS_MAC:
+                log(f"  ! BlueStacks 와 연결 안 됨 - {ADB_BACKOFF_SEC}초마다 다시 시도. {ADB_HELP}")
+            elif not running:
                 log(f"  ! MuMu Player 창이 보이지 않음 - MuMu 를 켜 주세요. {ADB_BACKOFF_SEC}초마다 다시 확인")
             else:
                 log(f"  ! MuMu 는 켜져 있지만 연결 안 됨 - {ADB_BACKOFF_SEC}초마다 다시 시도")
@@ -1487,7 +1656,7 @@ class Bot:
             try:
                 back = self.escape_to_base()
             except ResolutionError:    # 복귀 상태는 유지 (해상도가 돌아오면 이어서 복귀)
-                if self.check_game_front():   # 게임이 꺼져 MuMu 홈 화면(가로)이 보임 → 게임 다시 실행
+                if self.check_game_front():   # 게임이 꺼져 에뮬레이터 홈 화면(가로)이 보임 → 게임 다시 실행
                     return
                 raise
             if back:
@@ -1503,7 +1672,7 @@ class Bot:
         try:
             s = self.look()
         except ResolutionError:
-            if self.check_game_front():    # 게임이 꺼져 MuMu 홈 화면(가로)이 보임 → 해상도 안내 대신 게임 다시 실행
+            if self.check_game_front():    # 게임이 꺼져 에뮬레이터 홈 화면(가로)이 보임 → 해상도 안내 대신 게임 다시 실행
                 return
             raise
         frame_at = time.time()
@@ -1605,7 +1774,7 @@ class Bot:
         """지원하지 않는 해상도: 아무것도 누르지 않고 안내만 (오류 반복·화면 저장 없이) 천천히 다시 확인"""
         if self.bad_res != size:
             log(f"  ! 화면 크기가 {size} 입니다. 이 프로그램은 {SCREEN_SIZE[0]}x{SCREEN_SIZE[1]} (세로) 에서만 동작합니다. "
-                "MuMu 오른쪽 위 ⋮ → 디바이스 설정 → 화면 → 해상도 설정에서 900 x 1600 으로 바꾸세요. "
+                f"{RESOLUTION_HELP} "
                 f"바꿀 때까지 아무것도 누르지 않고 {BAD_RES_WAIT_SEC}초마다 다시 확인합니다.")
             self.bad_res = size
         # 복귀 중(exit_pending)이었다면 그 상태는 유지: 해상도가 돌아오면 새 화면을 읽고 기본 화면까지 이어서 복귀
@@ -1661,6 +1830,7 @@ class Bot:
         return wait or INTERVAL_SEC
 
     def run(self):
+        enable_mode_keys()
         log(f"시작 - 기기 {DEV}, {INTERVAL_SEC}초 주기" + (" (dry-run)" if self.dry else ""))
         log(f"[모드] {MODE_NAMES[self.mode]}  - 바꾸려면 이 창에서 C(클리어) / I(방치) 키")
         try:

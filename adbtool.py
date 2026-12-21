@@ -1,33 +1,35 @@
-"""ADB helper for MuMu Player: screenshot / tap / swipe / back.
+"""ADB 수동 도구 (Windows MuMu Player / macOS BlueStacks Air): 화면 캡처 / 탭 / 스와이프 / 뒤로
 
 CLI usage:
     python adbtool.py cap [out.png]
     python adbtool.py tap X Y
     python adbtool.py swipe X1 Y1 X2 Y2 [ms]
     python adbtool.py back
+
+adb 와 대상 기기는 guide_auto.py 와 같은 방법으로 찾는다 (user_settings.py 의 ADB_PATH / SERIAL 도 적용).
 """
-import subprocess
 import sys
 
 import cv2
-import numpy as np
 
-ADB = r"C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe"
-SERIAL = "emulator-5556"
+import guide_auto as ga
+
+
+def _ready():
+    if ga.DEV is None:
+        ga.init_adb()
 
 
 def adb(*args, binary=False):
-    out = subprocess.run([ADB, "-s", SERIAL, *args], capture_output=True, check=True)
-    return out.stdout if binary else out.stdout.decode("utf-8", "ignore")
+    _ready()
+    out = ga.adb(*args)
+    return out if binary else out.decode("utf-8", "ignore")
 
 
 def screencap():
-    """Return current screen as a BGR numpy image."""
-    data = adb("exec-out", "screencap", "-p", binary=True)
-    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    if img is None:
-        raise RuntimeError("screencap failed")
-    return img
+    """Return current screen as a BGR numpy image (해상도 검사 없음)."""
+    _ready()
+    return ga.screencap(check_size=False)
 
 
 def tap(x, y):
